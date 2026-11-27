@@ -3234,45 +3234,38 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
           });
         });
 
-        // REPLACE, bukan NEW/UPDATE. Baris kosong No PR dan kunci duplikat dilewati.
-        // Semua baris yang lolos dikirim, bahkan jika identik dengan data lama.
-        const seenKeys = new Set();
-        const selectedRows = [];
-        let invalidCount = 0;
-        let duplicateCount = 0;
-        for (const row of mapped) {
-          const key = importBusinessKey(row);
-          if (!key) { invalidCount++; continue; }
-          if (seenKeys.has(key)) { duplicateCount++; continue; }
-          seenKeys.add(key);
-          selectedRows.push(row);
+        // SMART IMPORT (Buyer): data baru ditambahkan, kunci sama diperbarui,
+        // data identik dilewati. Data Buyer lain tidak pernah ditimpa/dihapus.
+        // Kunci bisnis: No PR + tahun Assign Date (atau NO_DATE + No PR).
+        const preview = buildSmartImportPreview(mapped);
+        if (!preview.NEW.length && !preview.UPDATE.length) {
+          showToast(
+            `Tidak ada perubahan. Dilewati: ${preview.UNCHANGED.length} tidak berubah, ` +
+            `${preview.DUPLICATE_FILE.length} duplikat, ${preview.INVALID.length} tidak valid.`,
+            "info"
+          );
+          return;
         }
+        const resolved = await resolveSmartImportConflicts(preview, file.name);
+        if (!resolved) return;
+
+        const selectedRows = mapped.filter(row => {
+          const act = String(row.__importAction || "").toUpperCase();
+          return act === "NEW" || act === "UPDATE";
+        });
         if (!selectedRows.length) {
-          throw new Error("Tidak ada baris valid dengan No PR dalam file. Data lama tidak diubah.");
+          showToast("Tidak ada baris yang dipilih untuk diimpor.", "info");
+          return;
         }
-        const activeRole = String(MSW.auth.getRole?.() || "").trim().toUpperCase();
-        const scopeLabel = activeRole === "SUPER_ADMIN"
-          ? "SELURUH data Procurement di Google Sheets (semua Buyer)"
-          : "SELURUH data Procurement milik akun Anda saja";
-        const confirmText = [
-          `REPLACE IMPORT — ${file.name}`,
-          "",
-          `Baris file valid: ${selectedRows.length}`,
-          `Kunci tidak valid: ${invalidCount}`,
-          `Duplikat dalam file: ${duplicateCount}`,
-          "",
-          `PERINGATAN: ${scopeLabel} akan DIGANTI dengan data valid di file ini.`,
-          "Data lama dalam cakupan tersebut yang tidak ada di file akan dihapus.",
-          "No PR wajib, Assign Date boleh kosong.",
-          "Proses hanya dilakukan jika Google Sheets menerima permintaan.",
-          "",
-          "Lanjutkan Replace Import?"
-        ].join("\n");
-        if (!window.confirm(confirmText)) return;
+        if (!confirmSmartImport(preview, file.name, selectedRows.length)) return;
 
         const rowsForImport = serializeProcurementRowsForSheet(
           selectedRows.map(row => syncActiveRoundFields(row))
         );
+        // Sertakan keputusan NEW/UPDATE untuk setiap baris (dibaca backend).
+        selectedRows.forEach((row, idx) => {
+          if (rowsForImport[idx]) rowsForImport[idx]["Import Action"] = row.__importAction;
+        });
         // Pastikan nilai tanggal tidak lenyap dalam serialisasi frontend.
         selectedRows.forEach((row, idx) => {
           const payload = rowsForImport[idx] || {};
@@ -3282,23 +3275,20 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
             }
           });
         });
-        showToast("Mengganti data Procurement di Google Sheets...", "info");
+        showToast("Smart Import ke Google Sheets...", "info");
         const result = await postProcurementAction({
-          action: activeRole === "SUPER_ADMIN"
-            ? "BATCH_REPLACE_PROCUREMENT"
-            : "BATCH_REPLACE_PROCUREMENT_BY_BUYER",
+          action: "BATCH_IMPORT_PROCUREMENT_BY_BUYER",
           sheet: SHEET_NAME,
           rows: rowsForImport,
-          expectedRevision: ADMIN_SHEET_REVISION
+          expectedRevision: ADMIN_SHEET_REVISION,
+          clientMutationId: `import-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
         });
         if (!result || result.success !== true || result.queued || result.pendingSync) {
-          throw new Error("Replace Import harus dikonfirmasi Google Sheets secara langsung; mode Pending Sync tidak diizinkan.");
+          throw new Error("Smart Import harus dikonfirmasi Google Sheets secara langsung; mode Pending Sync tidak diizinkan.");
         }
-        // Singkirkan semua cache lama sebelum meminta snapshot terbaru dari server.
-        procurementAdmin = [];
+        // Singkirkan cache lama sebelum meminta snapshot terbaru dari server.
         clearProcurementReloadCaches();
         saveProcurementCache();
-        refreshTableView();
         await loadFromGoogleSheet(true);
         // Audit read-after-write, jangan membiarkan sukses palsu saat sebagian tanggal hilang.
         const storedByPR = new Map();
@@ -3321,7 +3311,11 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
           alert(`Import tersimpan, tetapi ${missingDates.length} nilai tanggal tidak muncul setelah dibaca ulang:\n${details}\n\nPeriksa Code.gs aktif/deployment dan Google Sheets.`);
           showToast(`Import tersimpan tetapi ${missingDates.length} tanggal perlu diperiksa.`, "error");
         } else {
-          showToast(`${result.importedCount} data berhasil menggantikan ${result.replacedCount} data lama.`, "success");
+          showToast(
+            `Smart Import selesai: ${result.addedCount || 0} baru, ${result.updatedCount || 0} diperbarui, ` +
+            `${result.unchangedCount || 0} tidak berubah.`,
+            "success"
+          );
         }
       } catch (err) {
         console.error("Import Excel gagal:", err);
