@@ -3284,7 +3284,9 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
         });
         showToast("Mengganti data Procurement di Google Sheets...", "info");
         const result = await postProcurementAction({
-          action: "BATCH_REPLACE_PROCUREMENT",
+          action: activeRole === "SUPER_ADMIN"
+            ? "BATCH_REPLACE_PROCUREMENT"
+            : "BATCH_REPLACE_PROCUREMENT_BY_BUYER",
           sheet: SHEET_NAME,
           rows: rowsForImport,
           expectedRevision: ADMIN_SHEET_REVISION
