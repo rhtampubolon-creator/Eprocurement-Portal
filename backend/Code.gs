@@ -4876,6 +4876,7 @@ function expectedRevisionConflict_(sheetName, expectedRevision, entityLabel) {
 }
 
 function expectedVersionConflict_(expectedVersion, currentVersion, entityLabel, updatedBy, updatedAt) {
+  // Version 0 is reserved for create-only requests; persisted records begin at 1.
   const current = Number(currentVersion);
   if (expectedVersion === "" || expectedVersion == null) {
     return {
