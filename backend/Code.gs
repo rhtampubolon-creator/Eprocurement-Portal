@@ -2735,14 +2735,19 @@ function addProcurement_(sheet, formData) {
   const noPR = String(mapped["No PR"] || "").trim();
   if (!noPR) throw new Error("No PR wajib diisi.");
   const assignDate = procurementAssignDateFromObject_(mapped);
-  const prYear = procurementYearFromAssignDate_(assignDate);
-  ensureUniqueProcurementPR_(sheet, noPR, assignDate, 0);
+  const statusPR = String(mapped["Status PR"] || "").trim();
+  const hasAssignDate = String(assignDate == null ? "" : assignDate).trim() !== "";
+  if (!hasAssignDate && !procurementStatusAllowsBlankAssign_(statusPR)) {
+    throw new Error("Assign PR Date wajib diisi untuk Status PR ini.");
+  }
+  const prYear = hasAssignDate ? procurementYearFromAssignDate_(assignDate) : "";
+  ensureUniqueProcurementPR_(sheet, noPR, assignDate, 0, statusPR);
 
   const rowIndex = sheet.getLastRow() + 1;
   const now = new Date().toISOString();
   const actor = currentActorEmail_(formData);
-  const procurementId = String(formData.procurementId || formData["Procurement ID"] || "").trim()
-    || ("PROC-" + Utilities.getUuid());
+  const procurementId = "PROC-" + Utilities.getUuid();
+  ensureUniqueProcurementId_(sheet, procurementId, 0);
 
   const activeProfile = getCurrentUserProfile_();
   const metadata = {
@@ -2800,10 +2805,27 @@ function editProcurement_(sheet, formData, originalPR) {
   const key = String(originalPR == null ? "" : originalPR).trim();
   const incomingId = String(formData.procurementId || formData["Procurement ID"] || "").trim();
   const expectedVersionRaw = readFirstPresent_(formData, ["__version", "version", "Version"]);
-  const expectedVersion = expectedVersionRaw === "" || expectedVersionRaw == null ? 0 : Number(expectedVersionRaw);
   const mapped = mapFormData_(formData || {});
+  const matchingIndices = [];
+  for (let scan = 1; scan < displayValues.length; scan++) {
+    const sameId = incomingId && idColumn >= 0 &&
+      String(displayValues[scan][idColumn] || "").trim() === incomingId;
+    const samePR = key && String(displayValues[scan][prColumn] || "").trim() === key;
+    if (incomingId ? sameId : samePR) matchingIndices.push(scan);
+  }
+  if (matchingIndices.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Identitas Procurement tidak unik. Muat ulang dan gunakan Procurement ID yang benar."
+    };
+  }
+  if (!matchingIndices.length) {
+    return { success: false, message: "No PR '" + key + "' tidak ditemukan." };
+  }
 
-  for (let index = 1; index < displayValues.length; index++) {
+  for (let index = matchingIndices[0]; index <= matchingIndices[0]; index++) {
     const sameId = incomingId && idColumn >= 0 &&
       String(displayValues[index][idColumn] || "").trim() === incomingId;
     const samePR = key && String(displayValues[index][prColumn] || "").trim() === key;
@@ -2815,8 +2837,17 @@ function editProcurement_(sheet, formData, originalPR) {
     const rowNumber = index + 1;
     const newPR = String(mapped["No PR"] || displayValues[index][prColumn] || "").trim();
     const assignDate = procurementAssignDateFromObject_(mapped) || valueByHeader_(displayValues[index], headers, "Assign PR Date") || valueByHeader_(displayValues[index], headers, "Assign PR") || valueByHeader_(displayValues[index], headers, "Assign Date");
-    const prYear = procurementYearFromAssignDate_(assignDate);
-    ensureUniqueProcurementPR_(sheet, newPR, assignDate, rowNumber);
+    const statusPR = String(
+      Object.prototype.hasOwnProperty.call(mapped, "Status PR")
+        ? mapped["Status PR"]
+        : valueByHeader_(displayValues[index], headers, "Status PR")
+    ).trim();
+    const hasAssignDate = String(assignDate == null ? "" : assignDate).trim() !== "";
+    if (!hasAssignDate && !procurementStatusAllowsBlankAssign_(statusPR)) {
+      throw new Error("Assign PR Date wajib diisi untuk Status PR ini.");
+    }
+    const prYear = hasAssignDate ? procurementYearFromAssignDate_(assignDate) : "";
+    ensureUniqueProcurementPR_(sheet, newPR, assignDate, rowNumber, statusPR);
 
     const currentVersion = versionColumn >= 0 ? Number(displayValues[index][versionColumn] || 1) : 1;
     const versionConflict = expectedVersionConflict_(
@@ -4979,25 +5010,46 @@ function mergeImportProcurementRow_(oldRow, incomingRow) {
   return applyProcurementDerivedRoundState_(result);
 }
 
-function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber) {
+function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber, statusPR) {
   const values = sheet.getDataRange().getDisplayValues();
   if (!values.length) return;
   const headers = values[0].map(function (v) { return String(v || "").trim(); });
   const prColumn = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const assignColumn = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const statusColumn = findHeaderIndex_(headers, ["Status PR"]);
   if (prColumn < 0 || assignColumn < 0) return;
-  const key = procurementBusinessKey_(noPR, assignDate);
+  const key = procurementBusinessKey_(noPR, assignDate, statusPR);
   for (let index = 1; index < values.length; index++) {
     if (index + 1 === Number(excludedRowNumber || 0)) continue;
     const rowPR = String(values[index][prColumn] || "").trim();
+    if (!rowPR) continue;
     const rowDate = values[index][assignColumn];
-    if (!rowPR || !rowDate) continue;
+    const rowStatus = statusColumn >= 0 ? values[index][statusColumn] : "";
     try {
-      if (procurementBusinessKey_(rowPR, rowDate) === key) {
-        throw new Error("No PR '" + noPR + "' untuk tahun " + procurementYearFromAssignDate_(assignDate) + " sudah digunakan.");
+      if (procurementBusinessKey_(rowPR, rowDate, rowStatus) === key) {
+        const yearLabel = String(assignDate == null ? "" : assignDate).trim()
+          ? procurementYearFromAssignDate_(assignDate)
+          : "tanpa Assign Date";
+        throw new Error("No PR '" + noPR + "' untuk " + yearLabel + " sudah digunakan.");
       }
     } catch (error) {
       if (String(error && error.message || "").indexOf("sudah digunakan") >= 0) throw error;
+    }
+  }
+}
+
+function ensureUniqueProcurementId_(sheet, procurementId, excludedRowNumber) {
+  const targetId = String(procurementId || "").trim();
+  if (!targetId) throw new Error("Procurement ID wajib dibuat oleh server.");
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) return;
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const idColumn = findHeaderIndex_(headers, ["Procurement ID"]);
+  if (idColumn < 0) throw new Error("Kolom Procurement ID tidak ditemukan.");
+  for (let index = 1; index < values.length; index++) {
+    if (index + 1 === Number(excludedRowNumber || 0)) continue;
+    if (String(values[index][idColumn] || "").trim() === targetId) {
+      throw new Error("Procurement ID sudah digunakan. Silakan ulangi proses.");
     }
   }
 }
