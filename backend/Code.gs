@@ -1502,7 +1502,8 @@ function doPost(e) {
         getProcurementSheetOrThrow_(body.sheet),
         body.originalPR || body.noPR,
         body.procurementId || body["Procurement ID"] || "",
-        body.assignPRDate || body.assignprdate || ""
+        body.assignPRDate || body.assignprdate || "",
+        body.expectedVersion
       ));
     }
 
@@ -3016,12 +3017,15 @@ function assertCanDeleteProcurementRow_(headers, row) {
   throw new Error("Anda hanya dapat menghapus Procurement milik sendiri.");
 }
 
-function deleteProcurement_(sheet, noPR, procurementId, assignDate) {
+function deleteProcurement_(sheet, noPR, procurementId, assignDate, expectedVersion) {
   const headers = ensureProcurementMetadataColumns_(sheet);
   const values = sheet.getDataRange().getDisplayValues();
   const prColumn = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const idColumn = findHeaderIndex_(headers, ["Procurement ID"]);
   const assignColumn = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
+  const updatedByColumn = findHeaderIndex_(headers, ["Updated By"]);
+  const updatedAtColumn = findHeaderIndex_(headers, ["Updated At"]);
   const targetId = String(procurementId || "").trim();
   const targetPR = String(noPR || "").trim();
   const targetYear = assignDate ? procurementYearFromAssignDate_(assignDate) : 0;
@@ -3060,7 +3064,18 @@ function deleteProcurement_(sheet, noPR, procurementId, assignDate) {
 
   // Defense in depth: permission action saja tidak cukup. Ownership row
   // diverifikasi lagi di server tepat sebelum delete.
-  assertCanDeleteProcurementRow_(headers, values[matches[0] - 1]);
+  const targetRow = values[matches[0] - 1];
+  assertCanDeleteProcurementRow_(headers, targetRow);
+
+  const currentVersion = versionColumn >= 0 ? Number(targetRow[versionColumn] || 1) : 1;
+  const versionConflict = expectedVersionConflict_(
+    expectedVersion,
+    currentVersion,
+    "Procurement delete",
+    updatedByColumn >= 0 ? targetRow[updatedByColumn] : "",
+    updatedAtColumn >= 0 ? targetRow[updatedAtColumn] : ""
+  );
+  if (versionConflict) return versionConflict;
 
   sheet.deleteRow(matches[0]);
   return {
