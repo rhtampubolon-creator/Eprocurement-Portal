@@ -136,6 +136,20 @@ expectDenied(
 );
 
 backendContext.getCurrentUserProfile_ = () => buyerA;
+backendContext.authorizeAction_('EDIT', {});
+backendContext.authorizeAction_('BATCH_IMPORT_PROCUREMENT_BY_BUYER', {});
+expectDenied(
+  () => backendContext.authorizeAction_('BATCH_REPLACE_PROCUREMENT', {}),
+  'Buyer was granted global batch replacement permission.'
+);
+assert(
+  /if \\(isBuyer && existingEntry\\) \\{[\\s\\S]{0,700}oldOwnershipEmail !== actor\\.email/.test(backendSource),
+  'Buyer Smart Import does not reject updates to another owner.'
+);
+assert(
+  /merged\\["Owner Email"\\]\\s*=\\s*isBuyer\\s*\\?\\s*actor\\.email/.test(backendSource),
+  'Buyer Smart Import does not force the authenticated owner email.'
+);
 backendContext.assertCanEditProcurementRow_(sheetHeaders, sheetRows[1]);
 expectDenied(
   () => backendContext.assertCanEditProcurementRow_(sheetHeaders, sheetRows[2]),
