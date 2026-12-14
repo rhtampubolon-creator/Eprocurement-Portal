@@ -31,6 +31,79 @@ const expectDenied = (fn, message) => {
   assert(denied, message);
 };
 
+function makeEnvironmentContext(properties) {
+  const context = {
+    PropertiesService: {
+      getScriptProperties() {
+        return {
+          getProperty(name) { return Object.prototype.hasOwnProperty.call(properties, name) ? properties[name] : null; },
+          setProperty(name, value) { properties[name] = value; }
+        };
+      }
+    },
+    ContentService: {
+      MimeType: { JSON: 'JSON' },
+      createTextOutput(text) { return { text, setMimeType() { return this; } }; }
+    },
+    Session: { getActiveUser() { return { getEmail() { return ''; } }; } },
+    console
+  };
+  vm.createContext(context);
+  return context;
+}
+
+const stageProperties = {
+  APP_ENV: 'STAGING',
+  ROLE_ENFORCEMENT_ENABLED: 'false',
+  STAGING_DATASET_MARKER: 'MSW_EPROCUREMENT_STAGING_ONLY',
+  AUTH_PEPPER: 'staging-only-test-pepper',
+  STAGING_CORE_SPREADSHEET_ID: 'stg-core',
+  STAGING_OPERATION_SPREADSHEET_ID: 'stg-operation',
+  STAGING_ACTIVITY_SPREADSHEET_ID: 'stg-activity',
+  STAGING_SECURITY_SPREADSHEET_ID: 'stg-security',
+  STAGING_AGREEMENT_TRACKER_SPREADSHEET_ID: 'stg-agreement',
+  STAGING_PROCUREMENT_ROOT_FOLDER_ID: 'stg-procurement-root',
+  STAGING_MULTIPLE_EMAIL_TC_FOLDER_ID: 'stg-tc-folder',
+  STAGING_MASTER_TEMPLATE_FOLDER_ID: 'stg-master-template',
+  STAGING_ITEM_REFERENCE_SPREADSHEET_ID: 'stg-item-reference'
+};
+const missingStageContext = makeEnvironmentContext({ APP_ENV: 'STAGING' });
+let missingStageRejected = false;
+try { vm.runInContext(backendSource, missingStageContext); }
+catch (error) { missingStageRejected = /STAGING_CORE_SPREADSHEET_ID/.test(String(error)); }
+assert(missingStageRejected,
+  'STAGING must fail closed when isolated spreadsheet IDs are not configured.');
+
+const validStageContext = makeEnvironmentContext({ ...stageProperties });
+vm.runInContext(backendSource, validStageContext);
+assert(
+  vm.runInContext('ROLE_ENFORCEMENT_ENABLED', validStageContext) === true,
+  'STAGING must force backend role enforcement even if its property is false.'
+);
+assert(
+  validStageContext.spreadsheetIdForGroup_('CORE') === 'stg-core' &&
+  validStageContext.spreadsheetIdForGroup_('SECURITY') === 'stg-security',
+  'STAGING database routing did not use the dedicated STAGING spreadsheet IDs.'
+);
+assert(
+  validStageContext.validateStagingEnvironment_().success === true,
+  'Valid isolated STAGING configuration was rejected.'
+);
+expectDenied(
+  () => validStageContext.setupProductionSecurity_(),
+  'Production security setup must not be allowed to switch a STAGING project to production.'
+);
+
+const productionIdStageContext = makeEnvironmentContext({
+  ...stageProperties,
+  STAGING_CORE_SPREADSHEET_ID: '1vZPcwjbkw0SORY7jAb5exmErIs5rp-uatYugxMXwt3A'
+});
+let productionIdRejected = false;
+try { vm.runInContext(backendSource, productionIdStageContext); }
+catch (error) { productionIdRejected = /default produksi/.test(String(error)); }
+assert(productionIdRejected,
+  'STAGING must reject known production default spreadsheet IDs.');
+
 const sanitizationCases = [
   ['=IMPORTXML("https://example.invalid")', "'=IMPORTXML(\"https://example.invalid\")"],
   ['+SUM(1,1)', "'+SUM(1,1)"],
