@@ -209,6 +209,23 @@ expectDenied(
 );
 
 backendContext.getCurrentUserProfile_ = () => buyerA;
+backendContext.procurementUserNamesByEmail_ = () => ({});
+const yearSeparatedRows = backendContext.enrichProcurementBuyerByPR_([
+  { 'No PR': 'PR-REUSE', 'Assign PR Date': new Date('2025-01-15T00:00:00Z'), 'Owner Email': buyerA.email, 'Owner Name': 'Buyer A' },
+  { 'No PR': 'PR-REUSE', 'Assign PR Date': new Date('2026-01-15T00:00:00Z'), 'Owner Email': buyerB.email, 'Owner Name': 'Buyer B' },
+  { 'No PR': 'PR-REUSE', 'Assign PR Date': new Date('2025-02-15T00:00:00Z'), 'Updated By': buyerB.email },
+  { 'No PR': 'PR-REUSE', 'Assign PR Date': new Date('2026-02-15T00:00:00Z'), 'Updated By': buyerA.email }
+]);
+assert(yearSeparatedRows[2]['Owner Email'] === buyerA.email &&
+       yearSeparatedRows[3]['Owner Email'] === buyerB.email,
+  'Procurement owner enrichment crossed PR years or treated Updated By as owner.');
+const conflictingOwners = backendContext.enrichProcurementBuyerByPR_([
+  { 'No PR': 'PR-CONFLICT', 'Assign PR Date': new Date('2026-03-01T00:00:00Z'), 'Owner Email': buyerA.email },
+  { 'No PR': 'PR-CONFLICT', 'Assign PR Date': new Date('2026-03-02T00:00:00Z'), 'Owner Email': buyerB.email },
+  { 'No PR': 'PR-CONFLICT', 'Assign PR Date': new Date('2026-03-03T00:00:00Z'), 'Updated By': buyerA.email }
+]);
+assert(conflictingOwners[2]['Owner Email'] === '',
+  'Ambiguous ownership was guessed instead of failing closed.');
 backendContext.authorizeAction_('EDIT', {});
 backendContext.authorizeAction_('BATCH_IMPORT_PROCUREMENT_BY_BUYER', {});
 expectDenied(
