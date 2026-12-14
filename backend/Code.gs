@@ -5212,18 +5212,51 @@ function procurementImportMutationCacheKey_(actorEmail, mutationId) {
   return "PROC_IMPORT_" + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "").slice(0, 40);
 }
 
-function readProcurementImportReceipt_(actorEmail, mutationId) {
+function procurementImportPayloadFingerprint_(rows) {
+  const canonicalRows = (Array.isArray(rows) ? rows : []).map(function (row) {
+    const source = row && typeof row === "object" ? row : {};
+    const canonical = {};
+    Object.keys(source).sort().forEach(function (key) {
+      canonical[key] = source[key];
+    });
+    return canonical;
+  });
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify(canonicalRows),
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
+function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprint) {
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
   if (!key) return null;
   const raw = CacheService.getScriptCache().get(key);
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch (_) { return null; }
+  try {
+    const stored = JSON.parse(raw);
+    // Backward compatibility for receipts created before fingerprinting.
+    if (stored && stored.result) {
+      if (stored.payloadFingerprint && stored.payloadFingerprint !== payloadFingerprint) {
+        throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
+      }
+      return stored.result;
+    }
+    return stored;
+  } catch (error) {
+    if (/ClientMutationId/.test(String(error && error.message || ""))) throw error;
+    return null;
+  }
 }
 
-function rememberProcurementImportReceipt_(actorEmail, mutationId, result) {
+function rememberProcurementImportReceipt_(actorEmail, mutationId, result, payloadFingerprint) {
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
   if (!key) return;
-  CacheService.getScriptCache().put(key, JSON.stringify(result), 21600);
+  CacheService.getScriptCache().put(key, JSON.stringify({
+    payloadFingerprint: String(payloadFingerprint || ""),
+    result: result
+  }), 21600);
 }
 
 /**
@@ -5236,7 +5269,11 @@ function rememberProcurementImportReceipt_(actorEmail, mutationId, result) {
  */
 function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMutationId) {
   const actor = getRequiredImportActorProfile_();
-  const previousReceipt = readProcurementImportReceipt_(actor.email, clientMutationId);
+  const incomingRows = Array.isArray(rows) ? rows : [];
+  const mutationId = String(clientMutationId || "").trim();
+  if (!mutationId) throw new Error("ClientMutationId wajib diisi untuk Smart Import.");
+  const payloadFingerprint = procurementImportPayloadFingerprint_(incomingRows);
+  const previousReceipt = readProcurementImportReceipt_(actor.email, mutationId, payloadFingerprint);
   if (previousReceipt) {
     previousReceipt.replayed = true;
     return previousReceipt;
@@ -5247,7 +5284,6 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   if (revisionConflict) return revisionConflict;
 
   const isBuyer = actor.role === "BUYER";
-  const incomingRows = Array.isArray(rows) ? rows : [];
   if (!incomingRows.length) throw new Error("Tidak ada baris Procurement untuk diimpor.");
 
   const headers = ensureProcurementMetadataColumns_(sheet);
@@ -5262,7 +5298,8 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const assignIndex = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
 
-  const existingByKey = {};
+  const existingByKey = Object.create(null);
+  const existingDuplicateKeys = [];
   existingDisplayRows.forEach(function (displayRow, index) {
     const object = {};
     headers.forEach(function (header, columnIndex) {
@@ -5271,10 +5308,21 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     const noPR = prIndex >= 0 ? String(displayRow[prIndex] || "").trim() : "";
     const assignDate = assignIndex >= 0 ? displayRow[assignIndex] : "";
     const key = importMatchKey_(noPR, assignDate);
-    if (key && !existingByKey[key]) {
-      existingByKey[key] = { index: index, rowNumber: index + 2, object: object };
+    if (!key) return;
+    if (existingByKey[key]) {
+      existingDuplicateKeys.push(noPR || key);
+      return;
     }
+    existingByKey[key] = { index: index, rowNumber: index + 2, object: object };
   });
+  if (existingDuplicateKeys.length) {
+    throw new Error(
+      "Smart Import dibatalkan karena sheet sudah memiliki No PR/tahun duplikat: " +
+      existingDuplicateKeys.slice(0, 10).join(", ") +
+      (existingDuplicateKeys.length > 10 ? " dan lainnya." : ".") +
+      " Perbaiki duplikasi terlebih dahulu."
+    );
+  }
 
   const ownershipConflicts = [];
   const prepared = [];
@@ -5397,7 +5445,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
       ownerEmail: actor.email,
       revision: currentRevision
     };
-    rememberProcurementImportReceipt_(actor.email, clientMutationId, noChangeResult);
+    rememberProcurementImportReceipt_(actor.email, mutationId, noChangeResult, payloadFingerprint);
     return noChangeResult;
   }
 
@@ -5443,7 +5491,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     ownerEmail: actor.email,
     revision: revision
   };
-  rememberProcurementImportReceipt_(actor.email, clientMutationId, result);
+  rememberProcurementImportReceipt_(actor.email, mutationId, result, payloadFingerprint);
   return result;
 }
 
