@@ -2644,7 +2644,7 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
       ];
       const newRow = headers.map(function (header, columnIndex) {
         const normalizedHeader = String(header || "")
-          .trim().toLowerCase().replace(/[\\s_-]+/g, "");
+          .trim().toLowerCase().replace(/[\s_-]+/g, "");
         if (vendorOwnEdit && companyIdentityFields.indexOf(normalizedHeader) >= 0) {
           return existingRow[columnIndex];
         }
