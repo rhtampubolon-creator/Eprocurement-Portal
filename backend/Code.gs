@@ -1440,14 +1440,14 @@ function doPost(e) {
     // --------------------------
     if (action === "ADD_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, addCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
+        getCompanySheetOrThrow_(body.sheet),
         body.row || {}
       ));
     }
 
     if (action === "EDIT_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, editCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
+        getCompanySheetOrThrow_(body.sheet),
         body.row || {},
         body.originalNoCompany
       ));
@@ -1455,7 +1455,7 @@ function doPost(e) {
 
     if (action === "DELETE_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, deleteCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
+        getCompanySheetOrThrow_(body.sheet),
         body.originalNoCompany || body.noCompany
       ));
     }
@@ -2461,7 +2461,21 @@ function loadRecentActivity_(requestedLimit) {
 ========================================================= */
 
 function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel) {
-  sheetName = assertAllowedClientSheet_(sheetName);
+  const expectedSheetName = String(entityLabel || "").trim() === "Contract"
+    ? "Contract"
+    : (String(entityLabel || "").trim() === "Agreement Tracker"
+      ? "Agreement Tracker"
+      : "");
+  if (!expectedSheetName) {
+    throw new Error("Target modul replacement tidak valid.");
+  }
+  const requestedSheetName = String(sheetName || expectedSheetName).trim();
+  if (requestedSheetName !== expectedSheetName) {
+    throw new Error(
+      "Aksi " + entityLabel + " hanya boleh memproses sheet '" + expectedSheetName + "'."
+    );
+  }
+  sheetName = expectedSheetName;
   const currentRevision = getSheetRevision_(sheetName);
   const suppliedRevision = expectedRevision === "" || expectedRevision == null
     ? null
@@ -2620,7 +2634,20 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
     if (key && String(values[index][keyColumn] || "").trim() === key) {
       assertCanEditCompanyRow_(headers, values[index]);
       const existingRow = values[index];
+      const activeProfile = getCurrentUserProfile_();
+      const vendorOwnEdit =
+        ROLE_ENFORCEMENT_ENABLED &&
+        !roleHasPermission_(activeProfile, "company.manage") &&
+        roleHasPermission_(activeProfile, "company.edit_own");
+      const companyIdentityFields = [
+        "nocompany", "companyno", "vendorn o", "companyid", "vendorcode", "no365"
+      ];
       const newRow = headers.map(function (header, columnIndex) {
+        const normalizedHeader = String(header || "")
+          .trim().toLowerCase().replace(/[\\s_-]+/g, "");
+        if (vendorOwnEdit && companyIdentityFields.indexOf(normalizedHeader) >= 0) {
+          return existingRow[columnIndex];
+        }
         return Object.prototype.hasOwnProperty.call(rowData, header)
           ? normalizeCellValue_(rowData[header])
           : existingRow[columnIndex];
@@ -5426,6 +5453,16 @@ function getProcurementSheetOrThrow_(sheetName) {
     throw new Error("Aksi Procurement hanya boleh memproses sheet '" + DEFAULT_SHEET_NAME + "'.");
   }
   return getSheetOrThrow_(DEFAULT_SHEET_NAME);
+}
+
+function getCompanySheetOrThrow_(sheetName) {
+  const requested = String(sheetName || DEFAULT_COMPANY_SHEET_NAME).trim();
+  if (requested !== DEFAULT_COMPANY_SHEET_NAME) {
+    throw new Error(
+      "Aksi Company hanya boleh memproses sheet '" + DEFAULT_COMPANY_SHEET_NAME + "'."
+    );
+  }
+  return getSheetOrThrow_(DEFAULT_COMPANY_SHEET_NAME);
 }
 
 function getHeadersOrThrow_(sheet) {
