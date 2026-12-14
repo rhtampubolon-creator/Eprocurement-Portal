@@ -5310,7 +5310,12 @@ function procurementImportPayloadFingerprint_(rows) {
 function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprint) {
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
   if (!key) return null;
-  const raw = CacheService.getScriptCache().get(key);
+  let raw = "";
+  try { raw = CacheService.getScriptCache().get(key) || ""; }
+  catch (cacheError) {
+    Logger.log("Smart Import receipt cache read failed: " + errorMessage_(cacheError));
+    return null;
+  }
   if (!raw) return null;
   try {
     const stored = JSON.parse(raw);
@@ -5331,10 +5336,17 @@ function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprin
 function rememberProcurementImportReceipt_(actorEmail, mutationId, result, payloadFingerprint) {
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
   if (!key) return;
-  CacheService.getScriptCache().put(key, JSON.stringify({
-    payloadFingerprint: String(payloadFingerprint || ""),
-    result: result
-  }), 21600);
+  try {
+    CacheService.getScriptCache().put(key, JSON.stringify({
+      payloadFingerprint: String(payloadFingerprint || ""),
+      result: result
+    }), 21600);
+  } catch (cacheError) {
+    // Cache is an optimization, not the transaction's source of truth. Import
+    // upserts remain safe to retry because their business key and revision are
+    // checked under ScriptLock.
+    Logger.log("Smart Import receipt cache write failed: " + errorMessage_(cacheError));
+  }
 }
 
 /**
