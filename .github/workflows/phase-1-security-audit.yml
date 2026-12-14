@@ -1,0 +1,46 @@
+name: Phase 1 Security Regression
+
+on:
+  push:
+    branches: [feature/phase-1-security]
+    paths:
+      - 'backend/Code.gs'
+      - 'tools/*.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/phase-1-security-audit.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/Code.gs'
+      - 'tools/*.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/phase-1-security-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  security-regression:
+    name: Backend authorization and Buyer isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check Apps Script syntax
+        run: |
+          cp backend/Code.gs /tmp/backend-check.js
+          node --check /tmp/backend-check.js
+      - name: Run project, security, hardening, and session audits
+        run: npm run audit
+      - name: Run mobile and role audit
+        run: npm run mobile-role-audit
