@@ -2361,23 +2361,43 @@ function normalizeActivityType_(value) {
 
 function logRecentActivity_(activity) {
   activity = activity || {};
+  const profile = getCurrentUserProfile_();
+  if (!profile || !profile.found || !profile.active || !profile.email) {
+    throw new Error("Login aktif diperlukan untuk mencatat Recent Activity.");
+  }
+
+  const type = normalizeActivityType_(activity.type);
+  const noPR = cleanActivityText_(activity.noPR, 120);
+  if (["PROCUREMENT", "BIDDERLIST", "RFQ", "CQS"].indexOf(type) >= 0) {
+    if (!noPR) throw new Error("No PR wajib diisi untuk aktivitas Procurement.");
+    assertProcurementContextAccess_({
+      noPR: noPR,
+      procurementId: activity.procurementId || activity["Procurement ID"] || ""
+    }, "read");
+  } else if (type === "CONTRACT") {
+    if (!roleHasPermission_(profile, "contract.view|contract.manage")) {
+      throw new Error("Anda tidak memiliki akses untuk mencatat aktivitas Contract.");
+    }
+  } else if (type === "AGREEMENT") {
+    if (!roleHasPermission_(profile, "agreement.tracker.view|agreement.tracker.manage")) {
+      throw new Error("Anda tidak memiliki akses untuk mencatat aktivitas Agreement.");
+    }
+  }
+
   const sheet = getOrCreateRecentActivitySheet_();
   const now = new Date();
-  const timestamp = cleanActivityText_(activity.timestamp, 50) || now.toISOString();
-  const profile = getCurrentUserProfile_();
-  const activeEmail = cleanActivityText_(profile.email || Session.getActiveUser().getEmail(), 160).toLowerCase();
-  const activeRole = normalizeRole_(profile.role || activity.userRole || "");
-  const user = cleanActivityText_(activity.user, 160) || cleanActivityText_(profile.name, 160) || activeEmail;
+  const activeEmail = cleanActivityText_(profile.email, 160).toLowerCase();
+  const activeRole = normalizeRole_(profile.role);
   const item = {
-    id: cleanActivityText_(activity.id, 120) || Utilities.getUuid(),
-    timestamp: timestamp,
-    type: normalizeActivityType_(activity.type),
-    noPR: cleanActivityText_(activity.noPR, 120),
+    id: Utilities.getUuid(),
+    timestamp: now.toISOString(),
+    type: type,
+    noPR: noPR,
     documentNo: cleanActivityText_(activity.documentNo, 180),
     status: cleanActivityText_(activity.status, 180) || "Updated",
     detail: cleanActivityText_(activity.detail, 500),
     round: cleanActivityText_(activity.round, 20).toUpperCase(),
-    user: user,
+    user: cleanActivityText_(profile.name, 160) || activeEmail,
     fileName: cleanActivityText_(activity.fileName, 240),
     userEmail: activeEmail,
     userRole: activeRole
