@@ -77,6 +77,8 @@ const checks = [
   ['Identifier migration reuses the request-level ScriptLock', /function ensureProcurementIdentifierMigration_\(sheet, headers, force\)[\s\S]{0,900}backfillProcurementIdentifiers_/.test(backend) && !/function ensureProcurementIdentifierMigration_\(sheet, headers, force\)[\s\S]{0,900}LockService/.test(backend)],
   ['Workspace duplicate keys fail closed', /function saveWorkspaceData_\(payload\)[\s\S]{0,1800}matchingIndexes\.length > 1/.test(backend)],
   ['Extended Rebid duplicate keys fail closed', /function saveRebidRequest_\(payload\)[\s\S]{0,2000}matchingIndexes\.length > 1/.test(backend)],
+  ['Company full-sheet replacement requires expected Revision', backend.includes('replaceRowsWithRevision_(body.sheet, body.rows, body.expectedRevision, "Company")')],
+  ['Company CRUD mutations advance the sheet Revision', /function addCompanyRow_\(sheet, rowData\)[\s\S]{0,650}bumpSheetRevision_/.test(backend) && /function editCompanyRow_\(sheet, rowData, originalNoCompany\)[\s\S]{0,2600}bumpSheetRevision_/.test(backend) && /function deleteCompanyRow_\(sheet, originalNoCompany\)[\s\S]{0,500}bumpSheetRevision_/.test(backend)],
 ];
 let failed=0;
 for (const [name, ok] of checks) {
