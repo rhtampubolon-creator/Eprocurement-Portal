@@ -400,10 +400,27 @@ function activateVendorFromRequest_(requestHeaders, requestRow) {
 }
 
 function markVendorNotificationsRead_() {
-  const buyer=requireVendorRequestUser_(["BUYER"]), sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues();
-  if(values.length<2) return {success:true}; const map=userHeaderMap_(values[0]);
-  for(let r=1;r<values.length;r++) if(String(values[r][map.buyeremail]||"").trim().toLowerCase()===buyer.email.toLowerCase() && String(values[r][map.status]||"").trim()!=="PENDING REVIEW") sheet.getRange(r+1,map.notificationreadat+1).setValue(new Date());
-  return {success:true};
+  const buyer = requireVendorRequestUser_(["BUYER"]);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = ensureVendorRequestsSheet_();
+    const values = sheet.getDataRange().getDisplayValues();
+    if (values.length < 2) return { success: true };
+    const map = userHeaderMap_(values[0]);
+    const now = new Date();
+    for (let row = 1; row < values.length; row++) {
+      if (
+        String(values[row][map.buyeremail] || "").trim().toLowerCase() === buyer.email.toLowerCase() &&
+        String(values[row][map.status] || "").trim() !== "PENDING REVIEW"
+      ) {
+        sheet.getRange(row + 1, map.notificationreadat + 1).setValue(now);
+      }
+    }
+    return { success: true };
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function ensureUsersSheet_() {
@@ -1206,20 +1223,20 @@ function doGet(e) {
     }
 
     if (action === "getCurrentUserProfile") {
-      return jsonOutput_(getCurrentUserProfile_());
+      return jsonOutput_(readWithScriptLock_(function () { return getCurrentUserProfile_(); }));
     }
 
     if (action === "listAgreementUsers") {
       authorizeRead_("agreementTracker");
-      return jsonOutput_(listAgreementUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listAgreementUsers_(); }));
     }
 
     if (action === "listPendingUsers") {
-      return jsonOutput_(listPendingUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listPendingUsers_(); }));
     }
 
     if (action === "LIST_VENDOR_REQUESTS") {
-      return jsonOutput_(listVendorRequests_());
+      return jsonOutput_(readWithScriptLock_(function () { return listVendorRequests_(); }));
     }
 
     if (action === "getMasterTemplate") {
@@ -1319,13 +1336,19 @@ function doPost(e) {
       return jsonOutput_({ success: true, fileName: buildProcurementDocumentFileName_(body.documentType || "BIDDERLIST", body) });
     }
     if (action === "getUsdIdrRate") return jsonOutput_(getUsdIdrRate_());
-    if (action === "getCurrentUserProfile") return jsonOutput_(getCurrentUserProfile_());
+    if (action === "getCurrentUserProfile") {
+      return jsonOutput_(readWithScriptLock_(function () { return getCurrentUserProfile_(); }));
+    }
     if (action === "listAgreementUsers") {
       authorizeRead_("agreementTracker");
-      return jsonOutput_(listAgreementUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listAgreementUsers_(); }));
     }
-    if (action === "listPendingUsers") return jsonOutput_(listPendingUsers_());
-    if (action === "LIST_VENDOR_REQUESTS") return jsonOutput_(listVendorRequests_());
+    if (action === "listPendingUsers") {
+      return jsonOutput_(readWithScriptLock_(function () { return listPendingUsers_(); }));
+    }
+    if (action === "LIST_VENDOR_REQUESTS") {
+      return jsonOutput_(readWithScriptLock_(function () { return listVendorRequests_(); }));
+    }
     if (action === "getMasterTemplate") {
       authorizeRead_("workspace");
       return jsonOutput_(getMasterTemplate_(body.templateType || body.type || body.fileName || ""));
