@@ -224,6 +224,80 @@ expectDenied(
   () => backendContext.getProcurementSheetOrThrow_('Company'),
   'Buyer could redirect a Procurement action to the Company sheet.'
 );
+
+const procurementAdminProfile = {
+  email: 'proc.admin@example.com', name: 'Procurement Admin',
+  role: 'PROCUREMENT_ADMIN', active: true, found: true,
+  permissions: backendContext.permissionsForRole_('PROCUREMENT_ADMIN')
+};
+const contractProfile = {
+  email: 'contract@example.com', name: 'Contract User',
+  role: 'CONTRACT', active: true, found: true,
+  permissions: backendContext.permissionsForRole_('CONTRACT')
+};
+assert(
+  procurementAdminProfile.permissions.includes('company.manage'),
+  'Procurement Admin should retain its Company Management permission.'
+);
+assert(
+  contractProfile.permissions.includes('contract.manage') &&
+  contractProfile.permissions.includes('agreement.tracker.manage'),
+  'Contract role should retain its Contract and Agreement permissions.'
+);
+assert(
+  backendContext.getCompanySheetOrThrow_('Company').name === 'Company',
+  'Company action did not resolve the Company sheet.'
+);
+expectDenied(
+  () => backendContext.getCompanySheetOrThrow_('Admin'),
+  'Company permission could be redirected to the Procurement Admin sheet.'
+);
+expectDenied(
+  () => backendContext.getCompanySheetOrThrow_('Contract'),
+  'Company permission could be redirected to the Contract sheet.'
+);
+expectDenied(
+  () => backendContext.replaceRowsWithRevision_('Admin', [], null, 'Contract'),
+  'Contract replacement could be redirected to the Procurement Admin sheet.'
+);
+expectDenied(
+  () => backendContext.replaceRowsWithRevision_('Company', [], null, 'Contract'),
+  'Contract replacement could be redirected to the Company sheet.'
+);
+expectDenied(
+  () => backendContext.replaceRowsWithRevision_('Admin', [], null, 'Agreement Tracker'),
+  'Agreement replacement could be redirected to the Procurement Admin sheet.'
+);
+expectDenied(
+  () => backendContext.replaceRowsWithRevision_('Contract', [], null, 'Agreement Tracker'),
+  'Agreement replacement could be redirected to the Contract sheet.'
+);
+
+// Vendor can edit its own Company profile, but cannot transfer the company identity key.
+const vendorProfile = {
+  email: 'vendor.a@example.com', name: 'Vendor A', role: 'VENDOR',
+  companyId: 'C-001', active: true, found: true,
+  permissions: backendContext.permissionsForRole_('VENDOR')
+};
+const companyHeaders = ['No Company', 'Company Name', 'Email'];
+const companyExisting = ['C-001', 'Vendor A Ltd', 'vendor.a@example.com'];
+let companyWritten = null;
+const companySheetMock = {
+  getDataRange() { return { getDisplayValues() { return [companyHeaders, companyExisting]; } }; },
+  getRange() { return { setValues(rows) { companyWritten = rows[0]; } }; }
+};
+backendContext.getCurrentUserProfile_ = () => vendorProfile;
+backendContext.forceTextColumns_ = () => {};
+backendContext.editCompanyRow_(companySheetMock, {
+  'No Company': 'C-999',
+  'Company Name': 'Vendor A Updated',
+  Email: 'changed@example.com'
+}, 'C-001');
+assert(companyWritten && companyWritten[0] === 'C-001',
+  'Vendor changed its Company ownership identifier through EDIT_COMPANY.');
+assert(companyWritten[1] === 'Vendor A Updated',
+  'Vendor could not edit a permitted non-identity Company field.');
+backendContext.getCurrentUserProfile_ = () => buyerA;
 assert(
   /if \(isBuyer && existingEntry\) \{[\s\S]{0,700}oldOwnershipEmail !== actor\.email/.test(backendSource),
   'Buyer Smart Import does not reject updates to another owner.'
