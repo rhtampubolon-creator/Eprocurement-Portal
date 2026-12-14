@@ -556,6 +556,15 @@ assert(versionBackfillCount === 1 &&
        backfilledVersionValues[2][0] === '',
   'Legacy Procurement rows were not assigned a stable initial Version.');
 
+backendContext.Utilities = {
+  getUuid() { return 'SERVER-ACTIVITY-ID'; },
+  DigestAlgorithm: { SHA_256: 'SHA_256' },
+  Charset: { UTF_8: 'UTF-8' },
+  computeDigest(algorithm, value) {
+    return Array.from(String(value)).map(character => character.charCodeAt(0) & 255);
+  },
+  base64EncodeWebSafe(bytes) { return Array.from(bytes).join('-'); }
+};
 const fingerprintOne = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 2 }]);
 const fingerprintSame = backendContext.procurementImportPayloadFingerprint_([{ B: 2, A: 1 }]);
 const fingerprintDifferent = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 3 }]);
