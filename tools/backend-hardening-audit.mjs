@@ -424,6 +424,12 @@ assert(revisionMissing && revisionMissing.conflict && revisionMissing.missingRev
   'A full-sheet mutation accepted a missing expected revision.');
 assert(backendContext.expectedRevisionConflict_('Admin', 0, 'Procurement') === null,
   'A matching initial revision was rejected.');
+
+const companyMissingRevision = backendContext.replaceRowsWithRevision_(
+  'Company', [], null, 'Company'
+);
+assert(companyMissingRevision.conflict && companyMissingRevision.missingRevision,
+  'Legacy Company full replacement bypassed mandatory revision validation.');
 const versionMissing = backendContext.expectedVersionConflict_(null, 1, 'Procurement');
 assert(versionMissing && versionMissing.conflict && versionMissing.missingVersion,
   'A record mutation accepted a missing expected version.');
