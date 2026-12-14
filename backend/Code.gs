@@ -4317,47 +4317,64 @@ function writeWorkspaceRecord_(sheet, rowNumber, record) {
   ensureWorkspaceChunkColumns_(sheet, chunks.length);
 
   const maxColumns = Math.max(sheet.getLastColumn(), 7);
-  // Hapus potongan lama terlebih dahulu. Ini penting ketika data yang sebelumnya
-  // besar kemudian menjadi lebih kecil agar sisa JSON lama tidak ikut terbaca.
-  if (maxColumns >= 8) {
-    sheet.getRange(rowNumber, 8, 1, maxColumns - 7).clearContent();
-  }
-
-  sheet.getRange(rowNumber, 1, 1, 7).setValues([[
-    record.key,
-    record.noPR,
-    record.round,
-    chunks[0] || "",
-    record.version,
-    record.updatedBy,
-    record.updatedAt
-  ]]);
-  sheet.getRange(rowNumber, 1, 1, 4).setNumberFormat("@");
-
-  if (chunks.length > 1) {
-    const continuations = chunks.slice(1);
-    sheet.getRange(rowNumber, 8, 1, continuations.length).setValues([continuations]);
-    sheet.getRange(rowNumber, 8, 1, continuations.length).setNumberFormat("@");
-  }
-
-  SpreadsheetApp.flush();
-
-  // Verifikasi langsung agar tombol Save tidak pernah melaporkan sukses apabila
-  // vendor ke-4 dan seterusnya belum benar-benar tersimpan utuh.
-  const verifyWidth = Math.max(sheet.getLastColumn(), 7);
-  const storedValues = sheet.getRange(rowNumber, 1, 1, verifyWidth).getValues()[0];
-  const storedJson = readWorkspaceJsonFromValues_(storedValues);
-  if (storedJson !== jsonText) {
-    throw new Error(
-      "Verifikasi penyimpanan workspace gagal. Data quotation belum tersimpan utuh " +
-      "(" + storedJson.length + " dari " + jsonText.length + " karakter)."
-    );
-  }
-
+  const previousValues = sheet.getRange(rowNumber, 1, 1, maxColumns).getValues()[0];
   try {
-    JSON.parse(storedJson || "{}");
-  } catch (error) {
-    throw new Error("Verifikasi JSON workspace gagal: " + errorMessage_(error));
+    // Clear continuation lama hanya setelah snapshot tersedia. Jika salah satu
+    // penulisan/verifikasi gagal, snapshot akan dipulihkan sebelum error dikirim.
+    if (maxColumns >= 8) {
+      sheet.getRange(rowNumber, 8, 1, maxColumns - 7).clearContent();
+    }
+
+    sheet.getRange(rowNumber, 1, 1, 7).setValues([[
+      record.key,
+      record.noPR,
+      record.round,
+      chunks[0] || "",
+      record.version,
+      record.updatedBy,
+      record.updatedAt
+    ]]);
+    sheet.getRange(rowNumber, 1, 1, 4).setNumberFormat("@");
+
+    if (chunks.length > 1) {
+      const continuations = chunks.slice(1);
+      sheet.getRange(rowNumber, 8, 1, continuations.length).setValues([continuations]);
+      sheet.getRange(rowNumber, 8, 1, continuations.length).setNumberFormat("@");
+    }
+
+    SpreadsheetApp.flush();
+
+    const verifyWidth = Math.max(sheet.getLastColumn(), 7);
+    const storedValues = sheet.getRange(rowNumber, 1, 1, verifyWidth).getValues()[0];
+    const storedJson = readWorkspaceJsonFromValues_(storedValues);
+    if (storedJson !== jsonText) {
+      throw new Error(
+        "Verifikasi penyimpanan workspace gagal. Data quotation belum tersimpan utuh " +
+        "(" + storedJson.length + " dari " + jsonText.length + " karakter)."
+      );
+    }
+
+    try {
+      JSON.parse(storedJson || "{}");
+    } catch (error) {
+      throw new Error("Verifikasi JSON workspace gagal: " + errorMessage_(error));
+    }
+  } catch (writeError) {
+    try {
+      sheet.getRange(rowNumber, 1, 1, maxColumns).setValues([previousValues]);
+      SpreadsheetApp.flush();
+      const restored = sheet.getRange(rowNumber, 1, 1, maxColumns).getValues()[0];
+      if (JSON.stringify(restored) !== JSON.stringify(previousValues)) {
+        throw new Error("Snapshot workspace tidak kembali identik setelah rollback.");
+      }
+    } catch (rollbackError) {
+      throw new Error(
+        "Penyimpanan workspace gagal dan rollback juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(writeError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw writeError;
   }
 
   return {
@@ -4531,11 +4548,16 @@ function getOrCreateRebidRequestSheet_() {
 
   const headers = [
     "Key", "No PR", "Source Round", "Requested Round", "Reason",
-    "File ID", "File URL", "File Name", "Requested By", "Requested At", "Status"
+    "File ID", "File URL", "File Name", "Requested By", "Requested At", "Status", "Version"
   ];
-  if (sheet.getLastRow() < 1 || !sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getDisplayValues()[0].some(Boolean)) {
+  const lastColumn = Math.max(sheet.getLastColumn(), 1);
+  const existingHeaders = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  if (!existingHeaders.some(Boolean)) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
+  } else if (existingHeaders.indexOf("Version") < 0) {
+    sheet.getRange(1, lastColumn + 1).setValue("Version");
   }
   return sheet;
 }
@@ -4548,6 +4570,8 @@ function loadRebidRequest_(noPR, requestedRound) {
   assertProcurementContextAccess_({ noPR: noPR }, "read");
   const sheet = getOrCreateRebidRequestSheet_();
   const values = sheet.getDataRange().getDisplayValues();
+  const headers = values.length ? values[0].map(function (value) { return String(value || "").trim(); }) : [];
+  const versionIndex = headers.indexOf("Version");
   const key = rebidRequestKey_(noPR, requestedRound);
   for (let index = 1; index < values.length; index++) {
     if (String(values[index][0] || "").trim() !== key) continue;
@@ -4564,10 +4588,11 @@ function loadRebidRequest_(noPR, requestedRound) {
       fileName: values[index][7],
       requestedBy: values[index][8],
       requestedAt: values[index][9],
-      status: values[index][10]
+      status: values[index][10],
+      version: versionIndex >= 0 ? Number(values[index][versionIndex] || 1) : 1
     };
   }
-  return { success: true, found: false, key: key };
+  return { success: true, found: false, key: key, version: 0 };
 }
 
 function saveRebidRequest_(payload) {
@@ -4584,6 +4609,9 @@ function saveRebidRequest_(payload) {
   const sourceRound = "R" + (Number(requestedRound.substring(1)) - 1);
   const sheet = getOrCreateRebidRequestSheet_();
   const values = sheet.getDataRange().getDisplayValues();
+  const headers = values.length ? values[0].map(function (value) { return String(value || "").trim(); }) : [];
+  const versionIndex = headers.indexOf("Version");
+  if (versionIndex < 0) throw new Error("Kolom Version Rebid Request tidak ditemukan.");
   const key = rebidRequestKey_(noPR, requestedRound);
   const activeProfile = getCurrentUserProfile_() || {};
   const requestedBy = String(
@@ -4593,24 +4621,60 @@ function saveRebidRequest_(payload) {
     ""
   ).trim().toLowerCase();
   const requestedAt = new Date().toISOString();
-  const row = [
-    key, noPR, sourceRound, requestedRound, String(payload.reason || "").trim(),
-    payload.fileId || "", payload.fileUrl || "", payload.fileName || "",
-    requestedBy, requestedAt, "BACKUP_UPLOADED"
-  ];
+  const baseRow = {
+    "Key": key,
+    "No PR": noPR,
+    "Source Round": sourceRound,
+    "Requested Round": requestedRound,
+    "Reason": String(payload.reason || "").trim(),
+    "File ID": payload.fileId || "",
+    "File URL": payload.fileUrl || "",
+    "File Name": payload.fileName || "",
+    "Requested By": requestedBy,
+    "Requested At": requestedAt,
+    "Status": "BACKUP_UPLOADED"
+  };
 
   for (let index = 1; index < values.length; index++) {
-    if (String(values[index][0] || "").trim() === key) {
-      sheet.getRange(index + 1, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-      sheet.getRange(index + 1, 1, 1, 8).setNumberFormat("@");
-      return { success: true, message: "Permintaan extended rebid diperbarui.", key: key, sourceRound: sourceRound, requestedRound: requestedRound, requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED" };
-    }
+    if (String(values[index][0] || "").trim() !== key) continue;
+    const currentVersion = Number(values[index][versionIndex] || 1);
+    const conflict = expectedVersionConflict_(
+      payload.expectedVersion,
+      currentVersion,
+      "Extended rebid request",
+      values[index][headers.indexOf("Requested By")] || "",
+      values[index][headers.indexOf("Requested At")] || ""
+    );
+    if (conflict) return conflict;
+    baseRow["Version"] = currentVersion + 1;
+    const row = headers.map(function (header) {
+      return Object.prototype.hasOwnProperty.call(baseRow, header) ? baseRow[header] : values[index][headers.indexOf(header)] || "";
+    });
+    sheet.getRange(index + 1, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    sheet.getRange(index + 1, 1, 1, Math.min(8, headers.length)).setNumberFormat("@");
+    return {
+      success: true, message: "Permintaan extended rebid diperbarui.",
+      key: key, sourceRound: sourceRound, requestedRound: requestedRound,
+      requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED",
+      version: currentVersion + 1
+    };
   }
 
+  const newVersionConflict = expectedVersionConflict_(payload.expectedVersion, 0, "Extended rebid request baru");
+  if (newVersionConflict) return newVersionConflict;
+  baseRow["Version"] = 1;
+  const row = headers.map(function (header) {
+    return Object.prototype.hasOwnProperty.call(baseRow, header) ? baseRow[header] : "";
+  });
   const rowNumber = sheet.getLastRow() + 1;
-  sheet.getRange(rowNumber, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-  sheet.getRange(rowNumber, 1, 1, 8).setNumberFormat("@");
-  return { success: true, message: "Permintaan extended rebid disimpan.", key: key, sourceRound: sourceRound, requestedRound: requestedRound, requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED" };
+  sheet.getRange(rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+  sheet.getRange(rowNumber, 1, 1, Math.min(8, headers.length)).setNumberFormat("@");
+  return {
+    success: true, message: "Permintaan extended rebid disimpan.",
+    key: key, sourceRound: sourceRound, requestedRound: requestedRound,
+    requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED",
+    version: 1
+  };
 }
 
 /* =========================================================
