@@ -107,14 +107,21 @@ function agreementRowsForSheet(rows=agreementData){
  return normalizeRows(rows).map(row=>{const out={};DATA_HEADERS.forEach(h=>out[h]=row[h]??"");return out;});
 }
 async function saveAgreementToGoogleSheet(rows=agreementData){
+ if(hasPendingAgreementSync()){
+  try{await window.MSW?.sync?.flush?.({silent:true});}catch(error){console.warn("Agreement pending sync belum selesai:",error);}
+  if(hasPendingAgreementSync()){
+   throw new Error("Masih ada perubahan Agreement yang belum tersinkron. Tunggu sinkronisasi selesai sebelum menyimpan perubahan baru.");
+  }
+  await load(true);
+ }
+ if(!Number.isSafeInteger(Number(agreementRevision))||Number(agreementRevision)<0){
+  throw new Error("Revision Agreement Tracker belum tersedia. Muat ulang data sebelum menyimpan.");
+ }
  const result=await postAgreementAction({
   action:"REPLACE_AGREEMENT_TRACKER",
   sheet:SHEET_NAME,
   rows:agreementRowsForSheet(rows),
-  // Bila masih ada queue Agreement dari sesi/offline sebelumnya, jangan memakai
-  // revision lokal yang mungkin sudah tertinggal. Queue lama diselesaikan dulu
-  // dan REPLACE terbaru menjadi state final, sama seperti pola Contract cache-first.
-  expectedRevision:hasPendingAgreementSync()?null:agreementRevision
+  expectedRevision:Number(agreementRevision)
  });
  if(result?.revision!=null)agreementRevision=Number(result.revision);
  return result;
