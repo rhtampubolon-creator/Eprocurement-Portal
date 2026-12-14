@@ -2613,8 +2613,12 @@ function saveRowsToSheet_(sheetName, rows) {
   });
 
   replaceSheetContentsSafely_(sheet, headers, values);
-  if (values.length) forceTextColumns_(sheet, headers, 2, values.length);
   const revision = bumpSheetRevision_(sheetName);
+  let formattingWarning = "";
+  if (values.length) {
+    try { forceTextColumns_(sheet, headers, 2, values.length); }
+    catch (formatError) { formattingWarning = errorMessage_(formatError); }
+  }
 
   return {
     success: true,
@@ -2622,7 +2626,8 @@ function saveRowsToSheet_(sheetName, rows) {
       ? "Google Sheet berhasil diperbarui."
       : "Data berhasil dihapus; header tetap dipertahankan.",
     rowCount: rows.length,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
@@ -2808,8 +2813,10 @@ function addProcurement_(sheet, formData) {
   copyProcurementRowFormat_(sheet, rowIndex, row.length);
   forceTextColumns_(sheet, headers, rowIndex, 1);
   sheet.getRange(rowIndex, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-  applyProcurementDateFormats_(sheet, headers, rowIndex, 1);
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  try { applyProcurementDateFormats_(sheet, headers, rowIndex, 1); }
+  catch (formatError) { formattingWarning = errorMessage_(formatError); }
 
   return {
     success: true,
@@ -2817,7 +2824,8 @@ function addProcurement_(sheet, formData) {
     rowNumber: rowIndex,
     procurementId: procurementId,
     version: 1,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
@@ -2926,8 +2934,10 @@ function editProcurement_(sheet, formData, originalPR) {
 
     forceTextColumns_(sheet, headers, rowNumber, 1);
     sheet.getRange(rowNumber, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
-    applyProcurementDateFormats_(sheet, headers, rowNumber, 1);
     const revision = bumpSheetRevision_(sheet.getName());
+    let formattingWarning = "";
+    try { applyProcurementDateFormats_(sheet, headers, rowNumber, 1); }
+    catch (formatError) { formattingWarning = errorMessage_(formatError); }
 
     return {
       success: true,
@@ -2935,7 +2945,8 @@ function editProcurement_(sheet, formData, originalPR) {
       rowNumber: rowNumber,
       procurementId: newRow[idColumn],
       version: nextVersion,
-      revision: revision
+      revision: revision,
+      formattingWarning: formattingWarning
     };
   }
 
@@ -2989,11 +3000,14 @@ function updateProcurementNote_(sheet, procurementId, note, expectedVersion) {
   const now = new Date().toISOString();
   const actor = currentActorEmail_({});
   const noteValue = note == null ? "" : String(note);
-
-  sheet.getRange(rowNumber, noteColumn + 1).setValue(sanitizeSpreadsheetCell_(noteValue));
-  if (versionColumn >= 0) sheet.getRange(rowNumber, versionColumn + 1).setValue(nextVersion);
-  if (updatedAtColumn >= 0) sheet.getRange(rowNumber, updatedAtColumn + 1).setValue(now);
-  if (updatedByColumn >= 0) sheet.getRange(rowNumber, updatedByColumn + 1).setValue(actor);
+  const rawRow = sheet.getRange(rowNumber, 1, 1, headers.length).getValues()[0].slice();
+  rawRow[noteColumn] = sanitizeSpreadsheetCell_(noteValue);
+  if (versionColumn >= 0) rawRow[versionColumn] = nextVersion;
+  if (updatedAtColumn >= 0) rawRow[updatedAtColumn] = now;
+  if (updatedByColumn >= 0) rawRow[updatedByColumn] = actor;
+  // Satu setValues mengganti seluruh record agar Note, Version, dan metadata
+  // tidak tertinggal dalam kondisi parsial bila salah satu write gagal.
+  sheet.getRange(rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(rawRow)]);
 
   const revision = bumpSheetRevision_(sheet.getName());
   return {
@@ -5535,12 +5549,16 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   });
 
   replaceSheetContentsSafely_(sheet, headers, finalRows);
-  if (finalRows.length) {
-    forceTextColumns_(sheet, headers, 2, finalRows.length);
-    applyProcurementDateFormats_(sheet, headers, 2, finalRows.length);
-  }
-
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  if (finalRows.length) {
+    try {
+      forceTextColumns_(sheet, headers, 2, finalRows.length);
+      applyProcurementDateFormats_(sheet, headers, 2, finalRows.length);
+    } catch (formatError) {
+      formattingWarning = errorMessage_(formatError);
+    }
+  }
   const result = {
     success: true,
     message: "Smart Import berhasil. Kunci sama diperbarui dan data ganda dilewati.",
@@ -5553,7 +5571,8 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     totalRowCount: finalRows.length,
     ownerName: actor.name,
     ownerEmail: actor.email,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
   rememberProcurementImportReceipt_(actor.email, mutationId, result, payloadFingerprint);
   return result;
@@ -5650,16 +5669,22 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
   });
 
   replaceSheetContentsSafely_(sheet, headers, values);
-  if (values.length) {
-    forceTextColumns_(sheet, headers, 2, values.length);
-    applyProcurementDateFormats_(sheet, headers, 2, values.length);
-  }
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  if (values.length) {
+    try {
+      forceTextColumns_(sheet, headers, 2, values.length);
+      applyProcurementDateFormats_(sheet, headers, 2, values.length);
+    } catch (formatError) {
+      formattingWarning = errorMessage_(formatError);
+    }
+  }
   return {
     success: true,
     message: values.length ? "Import Procurement berhasil disimpan dengan perlindungan revisi." : "Semua data Procurement berhasil dihapus.",
     rowCount: values.length,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
