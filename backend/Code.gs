@@ -2640,7 +2640,7 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
         !roleHasPermission_(activeProfile, "company.manage") &&
         roleHasPermission_(activeProfile, "company.edit_own");
       const companyIdentityFields = [
-        "nocompany", "companyno", "vendorn o", "companyid", "vendorcode", "no365"
+        "nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"
       ];
       const newRow = headers.map(function (header, columnIndex) {
         const normalizedHeader = String(header || "")
