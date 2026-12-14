@@ -6143,8 +6143,16 @@ function ensureProcurementDateMigration_(sheet) {
   const key = procurementDateMigrationKey_(sheet);
   if (properties.getProperty(key) === "1") return;
 
-  normalizeExistingProcurementDates_(sheet);
-  properties.setProperty(key, "1");
+  try {
+    const result = normalizeExistingProcurementDates_(sheet);
+    if (result && result.updatedCells) bumpSheetRevision_(sheet.getName());
+    properties.setProperty(key, "1");
+    return result;
+  } catch (migrationError) {
+    // A partially completed column migration must invalidate old snapshots.
+    bumpSheetRevision_(sheet.getName());
+    throw migrationError;
+  }
 }
 
 function normalizeExistingProcurementDates_(sheet) {
