@@ -847,7 +847,6 @@ const ROLE_PERMISSIONS = {
     "vendor.request.view_all"
   ],
   PROCUREMENT_ADMIN: [
-    "procurement.view_all",
     "company.view", "company.edit_own", "company.manage",
     "workspace.manage", "document.manage",
     "activity.view", "activity.write",
@@ -1955,8 +1954,7 @@ function assertProcurementContextAccess_(payload, mode) {
   const hasGlobalContextAccess =
     roleHasPermission_(profile, "*") ||
     roleHasPermission_(profile, "procurement.view_all") ||
-    roleHasPermission_(profile, "procurement.edit_all") ||
-    roleHasPermission_(profile, "procurement.overdue.view_all");
+    roleHasPermission_(profile, "procurement.edit_all");
   if (hasGlobalContextAccess) return profile;
 
   const requiredOwnPermission = String(mode || "read").toLowerCase() === "write"
@@ -2706,6 +2704,12 @@ function editProcurement_(sheet, formData, originalPR) {
       if (header === "PR Year") return prYear;
       if (header === "Updated At") return now;
       if (header === "Updated By") return actor;
+      // Ownership dan metadata penciptaan adalah field sistem. Request EDIT
+      // tidak boleh memindahkan kepemilikan record ke Buyer lain atau menulis
+      // ulang jejak penciptaan melalui payload yang dimanipulasi.
+      if (["Owner Name", "Owner NIP", "Owner Email", "Created At", "Created By"].indexOf(header) >= 0) {
+        return normalizeProcurementValueForSheet_(header, rawValues[index][columnIndex]);
+      }
       if (header === "Procurement ID") {
         return incomingId || rawValues[index][columnIndex] || ("PROC-" + Utilities.getUuid());
       }
@@ -4241,7 +4245,13 @@ function saveWorkspaceData_(payload) {
     : workspaceKey_(noPR, round, false);
   const legacyKey = workspaceKey_(noPR, round, false);
   const incomingVersion = Number(payload.version || 0);
-  const userEmail = Session.getActiveUser().getEmail() || String(payload.updatedBy || "");
+  const activeProfile = getCurrentUserProfile_() || {};
+  const userEmail = String(
+    activeProfile.email ||
+    Session.getActiveUser().getEmail() ||
+    (!ROLE_ENFORCEMENT_ENABLED ? payload.updatedBy : "") ||
+    ""
+  ).trim().toLowerCase();
   const updatedAt = new Date().toISOString();
   const dataJson = JSON.stringify(payload.data || {});
 
@@ -4375,7 +4385,13 @@ function saveRebidRequest_(payload) {
   const sheet = getOrCreateRebidRequestSheet_();
   const values = sheet.getDataRange().getDisplayValues();
   const key = rebidRequestKey_(noPR, requestedRound);
-  const requestedBy = Session.getActiveUser().getEmail() || String(payload.requestedBy || "");
+  const activeProfile = getCurrentUserProfile_() || {};
+  const requestedBy = String(
+    activeProfile.email ||
+    Session.getActiveUser().getEmail() ||
+    (!ROLE_ENFORCEMENT_ENABLED ? payload.requestedBy : "") ||
+    ""
+  ).trim().toLowerCase();
   const requestedAt = new Date().toISOString();
   const row = [
     key, noPR, sourceRound, requestedRound, String(payload.reason || "").trim(),
@@ -4791,11 +4807,15 @@ function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber) 
 }
 
 function currentActorEmail_(payload) {
-  return String(
-    Session.getActiveUser().getEmail() ||
-    readFirstPresent_(payload || {}, ["updatedBy", "ownerEmail", "Owner Email", "Email Perusahaan"]) ||
-    ""
-  ).trim().toLowerCase();
+  const profile = getCurrentUserProfile_() || {};
+  const sessionEmail = Session.getActiveUser().getEmail() || "";
+  // Dalam production identitas audit hanya boleh berasal dari sesi terverifikasi,
+  // bukan dari field updatedBy/ownerEmail yang dikirim browser.
+  const developmentFallback = ROLE_ENFORCEMENT_ENABLED
+    ? ""
+    : readFirstPresent_(payload || {}, ["updatedBy", "ownerEmail", "Owner Email", "Email Perusahaan"]);
+  return String(profile.email || sessionEmail || developmentFallback || "")
+    .trim().toLowerCase();
 }
 
 function valueByHeader_(row, headers, header) {
