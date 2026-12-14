@@ -4408,6 +4408,20 @@ function loadWorkspaceData_(noPR, round, procurementId) {
   const acceptedKeys = procurementId
     ? [primaryKey, legacyKey]
     : [legacyKey];
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (acceptedKeys.indexOf(String(values[scan][0] || "").trim()) >= 0) {
+      matchingIndexes.push(scan);
+    }
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu record Workspace untuk Procurement/Round ini. Hubungi administrator untuk rekonsiliasi."
+    };
+  }
 
   for (let index = 1; index < values.length; index++) {
     const storedKey = String(values[index][0] || "").trim();
@@ -4480,6 +4494,21 @@ function saveWorkspaceData_(payload) {
   ).trim().toLowerCase();
   const updatedAt = new Date().toISOString();
   const dataJson = JSON.stringify(payload.data || {});
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    const storedKey = String(values[scan][0] || "").trim();
+    if (storedKey === key || (procurementId && storedKey === legacyKey)) {
+      matchingIndexes.push(scan);
+    }
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu record Workspace untuk Procurement/Round ini. Simpan dibatalkan agar data tidak tertimpa."
+    };
+  }
 
   for (let index = 1; index < values.length; index++) {
     const storedKey = String(values[index][0] || "").trim();
@@ -4587,6 +4616,18 @@ function loadRebidRequest_(noPR, requestedRound) {
   const headers = values.length ? values[0].map(function (value) { return String(value || "").trim(); }) : [];
   const versionIndex = headers.indexOf("Version");
   const key = rebidRequestKey_(noPR, requestedRound);
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (String(values[scan][0] || "").trim() === key) matchingIndexes.push(scan);
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu permintaan Extended Rebid dengan kunci yang sama."
+    };
+  }
   for (let index = 1; index < values.length; index++) {
     if (String(values[index][0] || "").trim() !== key) continue;
     return {
@@ -4635,6 +4676,19 @@ function saveRebidRequest_(payload) {
     ""
   ).trim().toLowerCase();
   const requestedAt = new Date().toISOString();
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (String(values[scan][0] || "").trim() === key) matchingIndexes.push(scan);
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu permintaan Extended Rebid dengan kunci yang sama. Perbaiki data sebelum menyimpan."
+    };
+  }
+
   const baseRow = {
     "Key": key,
     "No PR": noPR,
