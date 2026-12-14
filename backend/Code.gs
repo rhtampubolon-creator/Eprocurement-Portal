@@ -287,21 +287,27 @@ function vendorRequestObject_(headers, row) {
 
 function createVendorRequest_(body) {
   const buyer = requireVendorRequestUser_(["BUYER"]);
-  const companyName=String(body.companyName||"").trim(), picName=String(body.picName||"").trim();
-  const vendorEmail=String(body.vendorEmail||"").trim().toLowerCase(), vendorContact=String(body.vendorContact||"").trim();
-  if(companyName.length<3) throw new Error("Nama perusahaan minimal 3 karakter.");
-  if(picName.length<3) throw new Error("Nama PIC minimal 3 karakter.");
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(vendorEmail)) throw new Error("Email vendor tidak valid.");
-  if(vendorContact.length<8) throw new Error("Nomor kontak vendor tidak valid.");
-  const sheet=ensureVendorRequestsSheet_(), headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0];
-  const map=userHeaderMap_(headers), row=new Array(headers.length).fill("");
-  const set=function(key,val){ if(map[key]>=0) row[map[key]]=val; };
-  set("requestid","VR-"+Utilities.getUuid()); set("companyname",companyName); set("picname",picName);
-  set("vendoremail",vendorEmail); set("vendorcontact",vendorContact); set("category",String(body.category||"").trim());
-  set("reason",String(body.reason||"").trim()); set("priority",String(body.priority||"NORMAL").trim().toUpperCase());
-  set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date());
-  sheet.appendRow(sanitizeSpreadsheetRow_(row));
-  return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid]};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const companyName=String(body.companyName||"").trim(), picName=String(body.picName||"").trim();
+    const vendorEmail=String(body.vendorEmail||"").trim().toLowerCase(), vendorContact=String(body.vendorContact||"").trim();
+    if(companyName.length<3) throw new Error("Nama perusahaan minimal 3 karakter.");
+    if(picName.length<3) throw new Error("Nama PIC minimal 3 karakter.");
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(vendorEmail)) throw new Error("Email vendor tidak valid.");
+    if(vendorContact.length<8) throw new Error("Nomor kontak vendor tidak valid.");
+    const sheet=ensureVendorRequestsSheet_(), headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0];
+    const map=userHeaderMap_(headers), row=new Array(headers.length).fill("");
+    const set=function(key,val){ if(map[key]>=0) row[map[key]]=val; };
+    set("requestid","VR-"+Utilities.getUuid()); set("companyname",companyName); set("picname",picName);
+    set("vendoremail",vendorEmail); set("vendorcontact",vendorContact); set("category",String(body.category||"").trim());
+    set("reason",String(body.reason||"").trim()); set("priority",String(body.priority||"NORMAL").trim().toUpperCase());
+    set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date());
+    sheet.appendRow(sanitizeSpreadsheetRow_(row));
+    return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid]};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function listVendorRequests_() {
@@ -320,17 +326,43 @@ function listVendorRequests_() {
 
 function updateVendorRequest_(body) {
   const admin=requireVendorRequestUser_(["PROCUREMENT_ADMIN","SUPER_ADMIN"]);
-  const allowed=["IN REVIEW","NEED BUYER INFO","INVITATION SENT","WAITING VENDOR DATA","UNDER VERIFICATION","APPROVED","REJECTED","ACTIVE"];
-  const status=String(body.status||"").trim().toUpperCase(), requestId=String(body.requestId||"").trim();
-  if(allowed.indexOf(status)<0) throw new Error("Status permintaan tidak valid.");
-  const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
-  let rowNumber=0; for(let r=1;r<values.length;r++) if(String(values[r][map.requestid]||"").trim()===requestId){rowNumber=r+1;break;}
-  if(!rowNumber) throw new Error("Permintaan vendor tidak ditemukan.");
-  const set=function(key,val){if(map[key]>=0) sheet.getRange(rowNumber,map[key]+1).setValue(sanitizeSpreadsheetCell_(val));};
-  if(status==="ACTIVE") activateVendorFromRequest_(values[0], values[rowNumber-1]);
-  set("status",status); set("adminnote",String(body.adminNote||"").trim()); set("assignedadmin",String(body.assignedAdmin||admin.email||admin.name).trim());
-  set("processedby",admin.email||admin.name); set("updatedat",new Date()); set("notificationreadat","");
-  return {success:true,message:"Status permintaan vendor berhasil diperbarui."};
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const allowed=["IN REVIEW","NEED BUYER INFO","INVITATION SENT","WAITING VENDOR DATA","UNDER VERIFICATION","APPROVED","REJECTED","ACTIVE"];
+    const status=String(body.status||"").trim().toUpperCase(), requestId=String(body.requestId||"").trim();
+    if(!requestId) throw new Error("Request ID wajib diisi.");
+    if(allowed.indexOf(status)<0) throw new Error("Status permintaan tidak valid.");
+    const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
+    if(map.requestid<0 || map.status<0) throw new Error("Struktur kolom Vendor Requests tidak lengkap.");
+    let rowNumber=0;
+    for(let r=1;r<values.length;r++) {
+      if(String(values[r][map.requestid]||"").trim()===requestId){rowNumber=r+1;break;}
+    }
+    if(!rowNumber) throw new Error("Permintaan vendor tidak ditemukan.");
+
+    const currentStatus=String(values[rowNumber-1][map.status]||"").trim().toUpperCase();
+    if(currentStatus==="ACTIVE" && status!=="ACTIVE") {
+      throw new Error("Vendor yang sudah ACTIVE tidak dapat dikembalikan ke tahap permintaan. Kelola statusnya melalui Vendor Management.");
+    }
+    if(status==="ACTIVE" && currentStatus!=="APPROVED" && currentStatus!=="ACTIVE") {
+      throw new Error("Vendor hanya dapat diaktifkan setelah permintaan berstatus APPROVED.");
+    }
+    if(status==="ACTIVE" && currentStatus==="APPROVED") {
+      activateVendorFromRequest_(values[0], values[rowNumber-1]);
+    }
+
+    const set=function(key,val){if(map[key]>=0) sheet.getRange(rowNumber,map[key]+1).setValue(sanitizeSpreadsheetCell_(val));};
+    set("status",status);
+    set("adminnote",String(body.adminNote||"").trim());
+    set("assignedadmin",String(body.assignedAdmin||admin.email||admin.name).trim());
+    set("processedby",admin.email||admin.name);
+    set("updatedat",new Date());
+    set("notificationreadat","");
+    return {success:true,message:"Status permintaan vendor berhasil diperbarui."};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function activateVendorFromRequest_(requestHeaders, requestRow) {
@@ -343,12 +375,16 @@ function activateVendorFromRequest_(requestHeaders, requestRow) {
   for(let i=0;i<values.length;i++) {
     const existingCompany=map.companyname>=0?String(values[i][map.companyname]||"").trim().toLowerCase():"";
     const existingEmail=map.email>=0?String(values[i][map.email]||"").trim().toLowerCase():"";
-    if((companyKey&&existingCompany===companyKey)||(emailKey&&existingEmail===emailKey)) throw new Error("Vendor sudah terdaftar di Vendor Management.");
+    const sameCompany=Boolean(companyKey && existingCompany===companyKey);
+    const sameEmail=Boolean(emailKey && existingEmail===emailKey);
+    if(sameCompany && sameEmail) return {success:true,alreadyExists:true,message:"Vendor sudah terdaftar; aktivasi tidak membuat duplikat."};
+    if(sameCompany || sameEmail) throw new Error("Nama perusahaan atau email vendor sudah digunakan oleh vendor lain.");
   }
   const row=new Array(headers.length).fill(""); const set=function(key,val){if(map[key]>=0)row[map[key]]=val;};
   set("companyname",request.companyName); set("email",request.vendorEmail); set("customercontact",request.picName);
   set("companyphone",request.vendorContact); set("corebusiness",request.category); set("statusregister","REGISTERED"); set("companystatus","ACTIVE");
   sheet.appendRow(sanitizeSpreadsheetRow_(row));
+  return {success:true,created:true};
 }
 
 function markVendorNotificationsRead_() {
@@ -573,17 +609,37 @@ function listPendingUsers_() {
   return {success:true,users:users};
 }
 function reviewPendingUser_(body) {
-  const admin=requireSuperAdmin_(), email=String(body.email||"").trim().toLowerCase(), decision=String(body.decision||"").trim().toUpperCase(), role=normalizeRole_(body.role||"BUYER");
-  if(!email) throw new Error("Email pengguna wajib diisi.");
-  if(["APPROVE","REJECT"].indexOf(decision)<0) throw new Error("Keputusan approval tidak valid.");
-  if(decision==="APPROVE" && ["SUPER_ADMIN","PROCUREMENT_ADMIN","BUYER","CONTRACT","USER","VENDOR"].indexOf(role)<0) throw new Error("Role pengguna tidak valid.");
-  const record=userRecordByEmail_(email); if(!record) throw new Error("Pengguna tidak ditemukan.");
-  if(String(record.values[record.map.status]||"").trim().toUpperCase()!=="PENDING") throw new Error("Pendaftaran ini sudah diproses.");
-  const set=function(key,value){if(record.map[key]>=0) record.sheet.getRange(record.row,record.map[key]+1).setValue(sanitizeSpreadsheetCell_(value));};
-  if(decision==="APPROVE") { set("role",role); set("companyid",String(body.companyId||((role==="BUYER"||role==="USER")?"INTERNAL":"")).trim()); set("status","APPROVED"); set("active",true); }
-  else { set("role",""); set("companyid",""); set("status","REJECTED"); set("active",false); }
-  set("approvedat",new Date()); set("approvedby",admin.email||admin.name||"SUPER_ADMIN");
-  return {success:true,message:decision==="APPROVE"?"Akun berhasil disetujui.":"Pendaftaran berhasil ditolak."};
+  const admin=requireSuperAdmin_();
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const email=String(body.email||"").trim().toLowerCase();
+    const decision=String(body.decision||"").trim().toUpperCase();
+    const role=normalizeRole_(body.role||"BUYER");
+    if(!email) throw new Error("Email pengguna wajib diisi.");
+    if(["APPROVE","REJECT"].indexOf(decision)<0) throw new Error("Keputusan approval tidak valid.");
+    if(decision==="APPROVE" && ["SUPER_ADMIN","PROCUREMENT_ADMIN","BUYER","CONTRACT","USER","VENDOR"].indexOf(role)<0) throw new Error("Role pengguna tidak valid.");
+    const record=userRecordByEmail_(email);
+    if(!record) throw new Error("Pengguna tidak ditemukan.");
+    if(String(record.values[record.map.status]||"").trim().toUpperCase()!=="PENDING") throw new Error("Pendaftaran ini sudah diproses.");
+    const set=function(key,value){if(record.map[key]>=0) record.sheet.getRange(record.row,record.map[key]+1).setValue(sanitizeSpreadsheetCell_(value));};
+    if(decision==="APPROVE") {
+      set("role",role);
+      set("companyid",String(body.companyId||((role==="BUYER"||role==="USER")?"INTERNAL":"")).trim());
+      set("status","APPROVED");
+      set("active",true);
+    } else {
+      set("role","");
+      set("companyid","");
+      set("status","REJECTED");
+      set("active",false);
+    }
+    set("approvedat",new Date());
+    set("approvedby",admin.email||admin.name||"SUPER_ADMIN");
+    return {success:true,message:decision==="APPROVE"?"Akun berhasil disetujui.":"Pendaftaran berhasil ditolak."};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function getCurrentUserProfile_() {
@@ -752,8 +808,7 @@ function actionNeedsScriptLock_(action, body) {
     "getFolderStructure",
     "GET_PROCUREMENT_DOCUMENTS",
     "LIST_PROCUREMENT_FILES",
-    "LOOKUP_ITEM_NUMBER",
-    "MIGRATE_PROCUREMENT_IDENTIFIERS"
+    "LOOKUP_ITEM_NUMBER"
   ];
   if (readOnlyActions.indexOf(String(action || "").trim()) >= 0) return false;
   return Boolean(action || (body && body.sheet && Array.isArray(body.rows)));
