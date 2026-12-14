@@ -1596,7 +1596,15 @@ function doPost(e) {
           effectiveAction === "REPLACE_CONTRACTS" ? "Contract" : "Agreement Tracker"
         ));
       }
-      return auditedJsonOutput_(effectiveAction, body, profile, saveRowsToSheet_(body.sheet, body.rows));
+      if (effectiveAction === "ADD_COMPANY" && String(body.sheet).trim() === DEFAULT_COMPANY_SHEET_NAME) {
+        return auditedJsonOutput_(effectiveAction, body, profile, replaceRowsWithRevision_(
+          body.sheet, body.rows, body.expectedRevision, "Company"
+        ));
+      }
+      return auditedJsonOutput_(effectiveAction, body, profile, {
+        success: false,
+        message: "Sinkronisasi penuh hanya tersedia melalui action replacement yang memiliki revision."
+      });
     }
 
     return auditedJsonOutput_(effectiveAction, body, profile, {
@@ -2513,11 +2521,9 @@ function loadRecentActivity_(requestedLimit) {
 ========================================================= */
 
 function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel) {
-  const expectedSheetName = String(entityLabel || "").trim() === "Contract"
-    ? "Contract"
-    : (String(entityLabel || "").trim() === "Agreement Tracker"
-      ? "Agreement Tracker"
-      : "");
+  const expectedSheetName = ["Contract", "Agreement Tracker", "Company"].indexOf(
+    String(entityLabel || "").trim()
+  ) >= 0 ? String(entityLabel || "").trim() : "";
   if (!expectedSheetName) {
     throw new Error("Target modul replacement tidak valid.");
   }
@@ -2678,11 +2684,13 @@ function addCompanyRow_(sheet, rowData) {
 
   forceTextColumns_(sheet, headers, rowIndex, 1);
   sheet.getRange(rowIndex, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+  const revision = bumpSheetRevision_(sheet.getName());
 
   return {
     success: true,
     message: "Baris Company berhasil ditambahkan.",
-    rowNumber: rowIndex
+    rowNumber: rowIndex,
+    revision: revision
   };
 }
 
@@ -2730,11 +2738,13 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
 
       forceTextColumns_(sheet, headers, index + 1, 1);
       sheet.getRange(index + 1, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
+      const revision = bumpSheetRevision_(sheet.getName());
 
       return {
         success: true,
         message: "Baris Company berhasil diperbarui.",
-        rowNumber: index + 1
+        rowNumber: index + 1,
+        revision: revision
       };
     }
   }
@@ -2752,12 +2762,16 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
 }
 
 function deleteCompanyRow_(sheet, originalNoCompany) {
-  return deleteRowByKey_(
+  const result = deleteRowByKey_(
     sheet,
     ["No Company", "Company No", "Vendor No"],
     originalNoCompany,
     "Company"
   );
+  if (result && result.success) {
+    result.revision = bumpSheetRevision_(sheet.getName());
+  }
+  return result;
 }
 
 /* =========================================================
