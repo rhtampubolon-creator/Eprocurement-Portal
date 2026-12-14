@@ -28,7 +28,7 @@ const checks = [
   ['backend role enforcement is forced in production', /APP_ENV\s*===\s*"PRODUCTION"[\s\S]{0,80}\?\s*true/.test(backend)],
   ['Procurement mutations are restricted to Admin sheet', /function getProcurementSheetOrThrow_/.test(backend) && backend.includes('getProcurementSheetOrThrow_(body.sheet)')],
   ['Company mutations are restricted to Company sheet', /function getCompanySheetOrThrow_/.test(backend) && (backend.match(/getCompanySheetOrThrow_\(body\.sheet\)/g) || []).length === 3],
-  ['Contract and Agreement replacement cannot target other modules', /requestedSheetName !== expectedSheetName/.test(backend) && /expectedSheetName.*?Agreement Tracker/.test(backend)],
+  ['Contract and Agreement replacement cannot target other modules', backend.includes('requestedSheetName !== expectedSheetName') && backend.includes('? "Agreement Tracker"') && backend.includes('? "Contract"')],
   ['Vendor cannot change Company ownership key through profile edit', /companyIdentityFields[\s\S]{0,450}existingRow\[columnIndex\]/.test(backend)],
   ['vendor request update requires server-side role validation', /function updateVendorRequest_\(body\)[\s\S]{0,180}requireVendorRequestUser_/.test(backend)],
   ['vendor activation requires APPROVED status', /status==="ACTIVE" && currentStatus!=="APPROVED"/.test(backend)],
