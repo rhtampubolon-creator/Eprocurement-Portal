@@ -147,7 +147,7 @@ assert(
   'Buyer Smart Import does not reject updates to another owner.'
 );
 assert(
-  /merged\\["Owner Email"\\]\\s*=\\s*isBuyer\\s*\\?\\s*actor\\.email/.test(backendSource),
+  /merged\["Owner Email"\]\s*=\s*isBuyer\s*\?\s*actor\.email/.test(backendSource),
   'Buyer Smart Import does not force the authenticated owner email.'
 );
 backendContext.assertCanEditProcurementRow_(sheetHeaders, sheetRows[1]);
