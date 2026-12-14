@@ -29,6 +29,7 @@ const checks = [
   ['GET query token rejected', /Token login tidak boleh dikirim melalui URL/.test(backend)],
   ['unknown actions fail closed', /Action tidak dikenali atau tidak diizinkan/.test(backend)],
   ['procurement context ownership guard', /function assertProcurementContextAccess_/.test(backend)],
+  ['Procurement mutation routes are pinned to Admin sheet', /function getProcurementSheetOrThrow_/.test(backend) && /getProcurementSheetOrThrow_\\(body\\.sheet\\)/.test(backend) && !/getSheetOrThrow_\\(body\\.sheet \\|\\| DEFAULT_SHEET_NAME\\)/.test(backend)],
   ['Buyer is own-data only', buyerRole.includes('"procurement.view_own"') && !buyerRole.includes('"procurement.view_all"')],
   ['Procurement Admin has no full Procurement read permission', adminRole.includes('"procurement.overdue.view_all"') && !adminRole.includes('"procurement.view_all"')],
   ['Overdue permission is not global workspace access', !contextGuard.includes('roleHasPermission_(profile, "procurement.overdue.view_all")')],
