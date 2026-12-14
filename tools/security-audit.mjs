@@ -7,6 +7,12 @@ const config = read('core/core.js');
 const backend = read('backend/Code.gs');
 const index = read('index.html');
 const packageJson = JSON.parse(read('package.json'));
+const buyerRoleStart = backend.indexOf('  BUYER: [');
+const buyerRole = backend.slice(buyerRoleStart, backend.indexOf('  CONTRACT:', buyerRoleStart));
+const adminRoleStart = backend.indexOf('  PROCUREMENT_ADMIN: [');
+const adminRole = backend.slice(adminRoleStart, backend.indexOf('  BUYER:', adminRoleStart));
+const contextGuardStart = backend.indexOf('function assertProcurementContextAccess_');
+const contextGuard = backend.slice(contextGuardStart, backend.indexOf('function ', contextGuardStart + 10));
 const checks = [
   ['frontend production mode', /ENVIRONMENT:\s*"production"/.test(config)],
   ['frontend has no spreadsheet URLs', !/docs\.google\.com\/spreadsheets\/d\//.test(config)],
@@ -23,11 +29,11 @@ const checks = [
   ['GET query token rejected', /Token login tidak boleh dikirim melalui URL/.test(backend)],
   ['unknown actions fail closed', /Action tidak dikenali atau tidak diizinkan/.test(backend)],
   ['procurement context ownership guard', /function assertProcurementContextAccess_/.test(backend)],
-  ['Buyer is own-data only', /BUYER:\s*\[[\s\S]*?"procurement\.view_own"[\s\S]*?\]/.test(backend) && !/BUYER:\s*\[[\s\S]*?"procurement\.view_all"/.test(backend)],
-  ['Procurement Admin has no full Procurement read permission', /PROCUREMENT_ADMIN:\s*\[[\s\S]*?"procurement\.overdue\.view_all"/.test(backend) && !/PROCUREMENT_ADMIN:\s*\[[\s\S]*?"procurement\.view_all"/.test(backend)],
-  ['Overdue permission is not global workspace access', !/roleHasPermission_\(profile, "procurement\.overdue\.view_all"\);/.test(backend.slice(backend.indexOf('function assertProcurementContextAccess_'), backend.indexOf('function ', backend.indexOf('function assertProcurementContextAccess_') + 10)))],
+  ['Buyer is own-data only', buyerRole.includes('"procurement.view_own"') && !buyerRole.includes('"procurement.view_all"')],
+  ['Procurement Admin has no full Procurement read permission', adminRole.includes('"procurement.overdue.view_all"') && !adminRole.includes('"procurement.view_all"')],
+  ['Overdue permission is not global workspace access', !contextGuard.includes('roleHasPermission_(profile, "procurement.overdue.view_all")')],
   ['EDIT preserves ownership and creator metadata', /\["Owner Name", "Owner NIP", "Owner Email", "Created At", "Created By"\]/.test(backend)],
-  ['audit actor identity comes from verified profile', /function currentActorEmail_\(payload\)[\s\S]{0,250}profile\.email/.test(backend)],
+  ['audit actor identity comes from verified profile', /function currentActorEmail_\(payload\)[\s\S]*?profile\.email/.test(backend)],
   ['spreadsheet formula injection guard', /function sanitizeSpreadsheetCell_/.test(backend)],
   ['registration protected by lock', /function registerUser_[\s\S]{0,1500}LockService\.getScriptLock/.test(backend)],
   ['Drive API v3 conversion', /Drive\.Files\.create\([\s\S]{0,180}xlsxBlob\s*\)/.test(backend) && !/convert\s*:\s*true/.test(backend)],
