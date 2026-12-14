@@ -4848,6 +4848,7 @@ function revisionPropertyKey_(sheetName) {
 }
 
 function expectedRevisionConflict_(sheetName, expectedRevision, entityLabel) {
+  // Full replacements are compare-and-swap operations; an omitted token is never a wildcard.
   const currentRevision = getSheetRevision_(sheetName);
   if (expectedRevision === "" || expectedRevision == null) {
     return {
