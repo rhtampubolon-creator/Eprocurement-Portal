@@ -518,6 +518,37 @@ assert(deleteWithVersion.success && deletedRowNumber === 2,
 assert(backendContext.expectedVersionConflict_(0, 0, 'Workspace baru') === null,
   'A new Workspace must accept its initial version zero.');
 
+let backfilledVersionValues = null;
+const versionBackfillSheet = {
+  getLastRow() { return 4; },
+  getName() { return 'Admin'; },
+  getRange(row, column, rowCount, columnCount) {
+    if (row === 2 && column === 1) {
+      return {
+        getValues() {
+          return [
+            ['PR-OLD', 'ID-OLD', ''],
+            ['PR-CURRENT', 'ID-CURRENT', 2],
+            ['', '', '']
+          ];
+        }
+      };
+    }
+    return {
+      setValues(values) { backfilledVersionValues = values; },
+      setNumberFormat() {}
+    };
+  }
+};
+const versionBackfillCount = backendContext.ensureProcurementVersionBackfill_(
+  versionBackfillSheet, ['No PR', 'Procurement ID', 'Version']
+);
+assert(versionBackfillCount === 1 &&
+       backfilledVersionValues[0][0] === 1 &&
+       backfilledVersionValues[1][0] === 2 &&
+       backfilledVersionValues[2][0] === '',
+  'Legacy Procurement rows were not assigned a stable initial Version.');
+
 const fingerprintOne = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 2 }]);
 const fingerprintSame = backendContext.procurementImportPayloadFingerprint_([{ B: 2, A: 1 }]);
 const fingerprintDifferent = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 3 }]);
