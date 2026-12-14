@@ -1,0 +1,72 @@
+# Phase 3 — Data Integrity & Transaction Reliability
+
+**Repository:** `rhtampubolon-creator/Eprocurement-Portal`  
+**Branch:** `feature/phase-1-security`  
+**Pull Request:** #59 — Draft / not merged  
+**Production:** No production deployment or production spreadsheet mutation was performed.  
+**Approach:** Source-code hardening plus automated regression tests in GitHub Actions.
+
+## 1. Objectives
+
+Make concurrent updates safe, prevent stale writes, avoid duplicate business records, and reduce the risk of partially written Google Sheets data while preserving existing application workflows.
+
+## 2. Changes implemented
+
+| Area | Change | Expected effect |
+|---|---|---|
+| Procurement EDIT | Require the current row `Version`; reject missing, invalid, or stale tokens. | Prevent stale forms from overwriting newer edits. |
+| Procurement DELETE | Require the current row `Version` and verify ownership before deleting. | Prevent stale delete requests. |
+| Procurement Note | Require the current row `Version`; write Note, Version, Updated At, and Updated By in one row write. | Avoid partial multi-cell Note updates. |
+| Legacy Procurement data | Backfill missing/invalid row versions to Version 1 during metadata migration. | Existing records can participate in optimistic concurrency. |
+| Workspace | Require Version 0 for create and the current Version for update; reject ambiguous duplicate workspace keys. | Prevent stale saves and ambiguous record updates. |
+| Extended Rebid | Add/migrate a Version column, return it on read, require it on save, and reject duplicate request keys. | Protect repeated and concurrent rebid updates. |
+| Full-sheet replacement | Require an explicit expected Revision for Procurement, Contract, Agreement Tracker, and Company replacement. | A missing revision is no longer treated as a wildcard. |
+| Company CRUD | Increment the Company sheet revision on ADD, EDIT, and DELETE. | Keep full-sheet replacement conflict detection in sync with row mutations. |
+| Smart Import | Require ClientMutationId, bind its cache receipt to a deterministic payload fingerprint, reject ID reuse with a different payload, and reject duplicate existing No PR/year keys. | Safer retries and clearer duplicate detection. |
+| Procurement identity | Generate Procurement IDs on the server and check No PR/year and ID uniqueness. | Reduce duplicate or client-supplied identifiers. |
+| Full-sheet writes | Write the replacement matrix before clearing trailing data; retain a snapshot and restore it if a write/clear fails. | Reduce destructive partial replacement. |
+| Workspace chunk writes | Snapshot the prior record and restore it if a chunk write or verification fails. | Avoid leaving a partially written workspace. |
+| Buyer All Clear | Snapshot targeted rows and restore them if clearing fails; advance revision before mutation. | Reduce risk of partial deletion and stale-client writes. |
+| Consistent reads | Serialize sheet/workspace/document reads with the same ScriptLock used by mutations. | Prevent reads from observing intermediate multi-step writes. |
+| Metadata migrations | Advance sheet revision when identifier, date, or row-version migrations change data. | Invalidate stale snapshots after backend migrations. |
+
+## 3. Concurrency model
+
+- `LockService.getScriptLock()` serializes backend mutation requests.
+- Row-level updates use optimistic concurrency through `Version`.
+- Full-sheet replacements use compare-and-swap through `expectedRevision`.
+- New Workspace and Extended Rebid records use Version 0; persisted records begin at Version 1.
+- Reads of the protected sheets and workspaces acquire the same script lock before returning a snapshot.
+- A conflict is returned rather than silently overwriting a newer record.
+
+## 4. Automated validation
+
+Latest completed run: **GitHub Actions — Phase 1 Security Regression**, run #157.
+
+| Validation | Result |
+|---|---|
+| Apps Script syntax | PASS |
+| Project validation | PASS — 28 JavaScript files, 14 HTML files, 78 total files |
+| Security audit | PASS — 57 checks |
+| Backend hardening regression | PASS |
+| Session stability audit | PASS — 13 checks |
+| Mobile/role audit | PASS — 21 checks |
+| Optional live staging cross-Buyer test | SKIPPED — staging secrets/environment are not configured |
+
+The backend hardening regression covers expected Version/Revision behavior, stale deletes, read-lock acquisition/release, safe replacement rollback, Smart Import fingerprinting, unique Procurement identifiers, duplicate business keys, and legacy Version backfill.
+
+## 5. Remaining risks and follow-up work
+
+1. **Google Sheets is not a transactional database.** Single-range writes and rollback snapshots reduce partial-write risk, but a failed rollback or a multi-sheet operation can still require manual recovery.
+2. **Manual spreadsheet edits do not automatically advance ScriptProperties revisions.** Revision checks reliably cover application writes and the backend's own migrations; direct edits made outside the application remain an operational control gap.
+3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company row-level edits and Vendor Request status changes should be considered for a later row-version migration.
+4. **Legacy offline queues can carry stale revisions.** They now fail with a conflict rather than overwrite newer server data; users may need to reload and reconcile pending changes.
+5. **Smart Import receipts use ScriptCache with a six-hour TTL.** The cache is an optimization; business-key upsert and revision checks prevent duplicate row creation on a retry, but this is not a permanent idempotency ledger.
+6. **Live staging validation remains outstanding.** Configure isolated staging resources and credentials before release sign-off.
+
+## 6. Release status
+
+- Branch `feature/phase-1-security` is ahead of `main`; it has not been merged.
+- Pull Request #59 remains Draft.
+- Production `main`, production Google Sheets, and the deployed Apps Script Web App were not changed.
+- Do not treat code-based CI as a substitute for staging acceptance testing.
