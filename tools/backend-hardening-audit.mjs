@@ -302,6 +302,7 @@ const companyHeaders = ['No Company', 'Company Name', 'Email'];
 const companyExisting = ['C-001', 'Vendor A Ltd', 'vendor.a@example.com'];
 let companyWritten = null;
 const companySheetMock = {
+  getName() { return 'Company'; },
   getDataRange() { return { getDisplayValues() { return [companyHeaders, companyExisting]; } }; },
   getRange() { return { setValues(rows) { companyWritten = rows[0]; } }; }
 };
