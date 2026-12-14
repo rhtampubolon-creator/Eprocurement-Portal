@@ -392,6 +392,7 @@ backendContext.editProcurement_(editSheet, {
   'Owner Email': 'buyer.b@example.com',
   'Created At': '2099-01-01',
   'Created By': 'buyer.b@example.com',
+  __version: 1,
   Description: 'Edited by Buyer A'
 }, 'PR-A');
 assert(Boolean(writtenRow), 'EDIT regression test did not write a row.');
@@ -409,6 +410,110 @@ assert(
   writtenRow[editHeaders.indexOf('Description')] === 'Edited by Buyer A',
   'EDIT regression test unexpectedly blocked the legitimate business field.'
 );
+
+const missingVersionEdit = backendContext.editProcurement_(editSheet, {
+  procurementId: 'ID-A',
+  Description: 'Must not overwrite without version'
+}, 'PR-A');
+assert(missingVersionEdit.conflict && missingVersionEdit.missingVersion && !writtenRow.includes('Must not overwrite without version'),
+  'EDIT accepted a missing optimistic-concurrency version.');
+
+const revisionMissing = backendContext.expectedRevisionConflict_('Admin', null, 'Procurement');
+assert(revisionMissing && revisionMissing.conflict && revisionMissing.missingRevision,
+  'A full-sheet mutation accepted a missing expected revision.');
+assert(backendContext.expectedRevisionConflict_('Admin', 0, 'Procurement') === null,
+  'A matching initial revision was rejected.');
+const versionMissing = backendContext.expectedVersionConflict_(null, 1, 'Procurement');
+assert(versionMissing && versionMissing.conflict && versionMissing.missingVersion,
+  'A record mutation accepted a missing expected version.');
+assert(backendContext.expectedVersionConflict_(1, 1, 'Procurement') === null,
+  'A matching record version was rejected.');
+
+let lockWaited = false;
+let lockReleased = false;
+backendContext.LockService = {
+  getScriptLock() {
+    return {
+      waitLock(ms) { lockWaited = ms === 30000; },
+      releaseLock() { lockReleased = true; }
+    };
+  }
+};
+const lockedReadValue = backendContext.readWithScriptLock_(() => 42);
+assert(lockedReadValue === 42 && lockWaited && lockReleased,
+  'Consistent read helper did not acquire and release the ScriptLock.');
+assert(backendContext.actionNeedsScriptLock_('GET_PROCUREMENT_DOCUMENTS', {}),
+  'Document reads should serialize with concurrent Drive mutations.');
+assert(!backendContext.actionNeedsScriptLock_('LOOKUP_ITEM_NUMBER', {}),
+  'Read-only Item Number lookup should not acquire the mutation lock.');
+
+const originalSheetData = [
+  ['No PR', 'Description'],
+  ['PR-OLD-1', 'Old row 1'],
+  ['PR-OLD-2', 'Old row 2']
+];
+let mockSheetData = originalSheetData.map(row => row.slice());
+let failClearOnce = true;
+const mockSheet = {
+  getLastRow() { return mockSheetData.length; },
+  getLastColumn() { return mockSheetData[0].length; },
+  getMaxRows() { return 20; },
+  getMaxColumns() { return 10; },
+  getRange(row, column, rowCount, columnCount) {
+    return {
+      getValues() {
+        return Array.from({length: rowCount}, (_, r) =>
+          Array.from({length: columnCount}, (_, c) =>
+            mockSheetData[row - 1 + r]?.[column - 1 + c] ?? ''
+          )
+        );
+      },
+      setValues(values) {
+        values.forEach((line, r) => {
+          while (mockSheetData.length < row + r) mockSheetData.push([]);
+          line.forEach((value, c) => {
+            while (mockSheetData[row - 1 + r].length < column + c) mockSheetData[row - 1 + r].push('');
+            mockSheetData[row - 1 + r][column - 1 + c] = value;
+          });
+        });
+      },
+      clearContent() {
+        if (failClearOnce) { failClearOnce = false; throw new Error('simulated clear failure'); }
+        for (let r = 0; r < rowCount; r++) {
+          for (let c = 0; c < columnCount; c++) {
+            if (mockSheetData[row - 1 + r]) mockSheetData[row - 1 + r][column - 1 + c] = '';
+          }
+        }
+      }
+    };
+  },
+  setFrozenRows() {}
+};
+backendContext.SpreadsheetApp = { flush() {} };
+let atomicWriteFailed = false;
+try {
+  backendContext.replaceSheetContentsSafely_(mockSheet, ['No PR', 'Description'], [['PR-NEW', 'New row']]);
+} catch (_) { atomicWriteFailed = true; }
+assert(atomicWriteFailed &&
+       JSON.stringify(mockSheetData.slice(0, 3)) === JSON.stringify(originalSheetData),
+  'Failed full-sheet replacement did not restore the previous sheet contents.');
+
+let deletedRowNumber = 0;
+const deleteSheet = {
+  getName() { return 'Admin'; },
+  getDataRange() { return { getDisplayValues() { return [editHeaders, existingRow]; } }; },
+  deleteRow(rowNumber) { deletedRowNumber = rowNumber; }
+};
+const deleteWithoutVersion = backendContext.deleteProcurement_(
+  deleteSheet, 'PR-A', 'ID-A', '2026-01-01', null
+);
+assert(deleteWithoutVersion.conflict && deleteWithoutVersion.missingVersion && deletedRowNumber === 0,
+  'DELETE accepted a missing version or deleted a stale record.');
+const deleteWithVersion = backendContext.deleteProcurement_(
+  deleteSheet, 'PR-A', 'ID-A', '2026-01-01', 1
+);
+assert(deleteWithVersion.success && deletedRowNumber === 2,
+  'DELETE rejected a valid current version.');
 
 backendContext.Utilities = { getUuid() { return 'SERVER-ACTIVITY-ID'; } };
 let activityRow = null;
