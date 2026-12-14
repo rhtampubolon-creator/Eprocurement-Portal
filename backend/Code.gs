@@ -2072,12 +2072,22 @@ function assertProcurementContextAccess_(payload, mode) {
   return profile;
 }
 
-function procurementOwnerKey_(value) {
-  return String(value == null ? "" : value)
+function procurementOwnerKey_(value, assignDate) {
+  const rawPR = String(value == null ? "" : value)
     .trim()
-    .toUpperCase()
-    .replace(/\s*\(?LINE\b.*$/i, "")
-    .replace(/\s+/g, "");
+    .replace(/\s*\(?LINE\b.*$/i, "");
+  const normalizedPR = normalizeProcurementPR_(rawPR);
+  if (!normalizedPR) return "";
+
+  const rawAssignDate = String(assignDate == null ? "" : assignDate).trim();
+  if (!rawAssignDate) return "NO_DATE|" + normalizedPR;
+
+  try {
+    return procurementYearFromAssignDate_(assignDate) + "|" + normalizedPR;
+  } catch (ignoreInvalidAssignDate) {
+    // Invalid/missing year must not inherit another record's owner.
+    return "";
+  }
 }
 
 function procurementUserNamesByEmail_() {
@@ -2108,31 +2118,50 @@ function enrichProcurementBuyerByPR_(rows) {
   const ownerByPR = {};
 
   source.forEach(function (row) {
-    const key = procurementOwnerKey_(rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]));
+    const noPR = rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]);
+    const assignDate = procurementAssignDateFromObject_(row);
+    const key = procurementOwnerKey_(noPR, assignDate);
     if (!key) return;
+
+    // Updated By is an editor, not the owner. Only explicit ownership or
+    // creation metadata may be used to enrich legacy line items.
     const email = String(rowValueByAliases_(row, [
-      "Owner Email", "Created By", "Updated By"
+      "Owner Email", "Created By"
     ]) || "").trim().toLowerCase();
     const name = String(rowValueByAliases_(row, [
       "Owner Name", "Buyer (Ditambahkan)", "Buyer", "Buyer Name", "Signature Buyer"
     ]) || "").trim() || userNames[email] || "";
-    if (!ownerByPR[key]) ownerByPR[key] = { name: name, email: email };
-    if (!ownerByPR[key].name && name) ownerByPR[key].name = name;
-    if (!ownerByPR[key].email && email) ownerByPR[key].email = email;
+
+    if (!ownerByPR[key]) ownerByPR[key] = { name: name, email: email, conflicted: false };
+    const owner = ownerByPR[key];
+    if (email && owner.email && email !== owner.email) {
+      owner.conflicted = true;
+      owner.email = "";
+      owner.name = "";
+      return;
+    }
+    if (!owner.conflicted) {
+      if (!owner.email && email) owner.email = email;
+      if (!owner.name && name) owner.name = name;
+    }
   });
 
   return source.map(function (row) {
-    const key = procurementOwnerKey_(rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]));
-    const owner = ownerByPR[key] || {};
+    const noPR = rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]);
+    const assignDate = procurementAssignDateFromObject_(row);
+    const key = procurementOwnerKey_(noPR, assignDate);
+    const candidateOwner = ownerByPR[key] || {};
+    const owner = candidateOwner.conflicted ? {} : candidateOwner;
     const copy = Object.assign({}, row);
     const currentEmail = String(rowValueByAliases_(copy, [
-      "Owner Email", "Created By", "Updated By"
+      "Owner Email", "Created By"
     ]) || owner.email || "").trim().toLowerCase();
     const currentName = String(rowValueByAliases_(copy, [
       "Owner Name", "Buyer (Ditambahkan)", "Buyer", "Buyer Name", "Signature Buyer"
     ]) || "").trim();
-    copy["Owner Email"] = String(copy["Owner Email"] || owner.email || currentEmail || "").trim();
-    copy["Owner Name"] = currentName || owner.name || userNames[currentEmail] || "";
+
+    copy["Owner Email"] = String(copy["Owner Email"] || currentEmail || "").trim();
+    copy["Owner Name"] = currentName || userNames[currentEmail] || owner.name || "";
     return copy;
   });
 }
