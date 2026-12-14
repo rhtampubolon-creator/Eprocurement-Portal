@@ -6252,8 +6252,8 @@ function collectEmlAttachments_(payload) {
 
 function assertAllowedEmlAttachmentFile_(file, payload) {
   const allowedRootIds = [
-    scriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", ""),
-    scriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "")
+    MULTIPLE_EMAIL_TC_FOLDER_ID,
+    MASTER_TEMPLATE_FOLDER_ID
   ].filter(Boolean);
 
   const noPR = cleanFolderName_(payload && payload.noPR);
