@@ -2533,6 +2533,61 @@ function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel
   return saveRowsToSheet_(sheetName, rows);
 }
 
+function replaceSheetContentsSafely_(sheet, headers, values) {
+  const safeHeaders = Array.isArray(headers) ? headers.slice() : [];
+  if (!safeHeaders.length) throw new Error("Header sheet tidak boleh kosong.");
+  const safeValues = Array.isArray(values) ? values : [];
+  const matrix = [safeHeaders].concat(safeValues);
+  const oldLastRow = Math.max(Number(sheet.getLastRow() || 1), 1);
+  const oldLastColumn = Math.max(Number(sheet.getLastColumn() || 1), 1);
+  const targetRows = matrix.length;
+  const targetColumns = safeHeaders.length;
+  const requiredRows = Math.max(oldLastRow, targetRows);
+  const requiredColumns = Math.max(oldLastColumn, targetColumns);
+
+  if (typeof sheet.getMaxRows === "function" && requiredRows > sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), requiredRows - sheet.getMaxRows());
+  }
+  if (typeof sheet.getMaxColumns === "function" && requiredColumns > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), requiredColumns - sheet.getMaxColumns());
+  }
+
+  const snapshot = sheet.getRange(1, 1, oldLastRow, oldLastColumn).getValues();
+  try {
+    // Satu setValues untuk header dan seluruh baris baru. Data lama tidak
+    // dihapus sebelum payload pengganti berhasil ditulis.
+    sheet.getRange(1, 1, targetRows, targetColumns).setValues(matrix);
+
+    if (oldLastRow > targetRows) {
+      sheet.getRange(targetRows + 1, 1, oldLastRow - targetRows, requiredColumns).clearContent();
+    }
+    if (oldLastColumn > targetColumns) {
+      sheet.getRange(1, targetColumns + 1, requiredRows, oldLastColumn - targetColumns).clearContent();
+    }
+    sheet.setFrozenRows(1);
+    SpreadsheetApp.flush();
+    return { rowCount: safeValues.length };
+  } catch (writeError) {
+    try {
+      sheet.getRange(1, 1, oldLastRow, oldLastColumn).setValues(snapshot);
+      if (targetRows > oldLastRow) {
+        sheet.getRange(oldLastRow + 1, 1, targetRows - oldLastRow, requiredColumns).clearContent();
+      }
+      if (targetColumns > oldLastColumn) {
+        sheet.getRange(1, oldLastColumn + 1, requiredRows, targetColumns - oldLastColumn).clearContent();
+      }
+      SpreadsheetApp.flush();
+    } catch (rollbackError) {
+      throw new Error(
+        "Penyimpanan gagal dan pemulihan data lama juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(writeError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw writeError;
+  }
+}
+
 function saveRowsToSheet_(sheetName, rows) {
   sheetName = assertAllowedClientSheet_(sheetName);
   const spreadsheet = getSpreadsheet_(sheetName);
@@ -2540,59 +2595,34 @@ function saveRowsToSheet_(sheetName, rows) {
     ? ensureAgreementTrackerSheet_()
     : spreadsheet.getSheetByName(sheetName);
 
-  if (!sheet) {
-    sheet = spreadsheet.insertSheet(sheetName);
-  }
-
+  if (!sheet) sheet = spreadsheet.insertSheet(sheetName);
   rows = Array.isArray(rows) ? rows : [];
 
-  if (!rows.length) {
-    const lastRow = sheet.getLastRow();
-    const lastColumn = Math.max(sheet.getLastColumn(), 1);
-
-    // Header tetap dipertahankan; hanya data di bawahnya yang dihapus.
-    if (lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, lastColumn).clearContent();
-    }
-
-    return {
-      success: true,
-      message: "Data berhasil dihapus; header tetap dipertahankan.",
-      rowCount: 0,
-      revision: bumpSheetRevision_(sheetName)
-    };
-  }
-
-  const headers = buildIncomingHeaders_(sheet, rows);
+  const headers = rows.length
+    ? buildIncomingHeaders_(sheet, rows)
+    : getHeadersOrThrow_(sheet);
   const values = rows.map(function (row) {
     return headers.map(function (header) {
       const value = row && Object.prototype.hasOwnProperty.call(row, header)
         ? row[header]
         : "";
-
       if (value == null) return "";
       if (typeof value === "object") return sanitizeSpreadsheetCell_(JSON.stringify(value));
       return sanitizeSpreadsheetCell_(value);
     });
   });
 
-  const oldLastRow = Math.max(sheet.getLastRow(), 1);
-  const oldLastColumn = Math.max(sheet.getLastColumn(), headers.length, 1);
-
-  // clearContent mempertahankan style/warna/format yang sudah ada.
-  sheet.getRange(1, 1, oldLastRow, oldLastColumn).clearContent();
-
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-
-  forceTextColumns_(sheet, headers, 2, values.length);
-  sheet.getRange(2, 1, values.length, headers.length).setValues(values);
-  sheet.setFrozenRows(1);
+  replaceSheetContentsSafely_(sheet, headers, values);
+  if (values.length) forceTextColumns_(sheet, headers, 2, values.length);
+  const revision = bumpSheetRevision_(sheetName);
 
   return {
     success: true,
-    message: "Google Sheet berhasil diperbarui.",
+    message: rows.length
+      ? "Google Sheet berhasil diperbarui."
+      : "Data berhasil dihapus; header tetap dipertahankan.",
     rowCount: rows.length,
-    revision: bumpSheetRevision_(sheetName)
+    revision: revision
   };
 }
 
@@ -5392,16 +5422,11 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     }
   });
 
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  replaceSheetContentsSafely_(sheet, headers, finalRows);
   if (finalRows.length) {
-    sheet.getRange(2, 1, finalRows.length, headers.length).setValues(finalRows);
     forceTextColumns_(sheet, headers, 2, finalRows.length);
     applyProcurementDateFormats_(sheet, headers, 2, finalRows.length);
   }
-  if (lastRow > finalRows.length + 1) {
-    sheet.getRange(finalRows.length + 2, 1, lastRow - finalRows.length - 1, headers.length).clearContent();
-  }
-  sheet.setFrozenRows(1);
 
   const revision = bumpSheetRevision_(sheet.getName());
   const result = {
@@ -5428,39 +5453,77 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
 
   const headers = ensureProcurementMetadataColumns_(sheet);
   const existingValues = sheet.getDataRange().getDisplayValues();
-  const existingByPR = {};
-  if (existingValues.length > 1) {
-    const currentHeaders = existingValues[0].map(function (v) { return String(v || "").trim(); });
-    const prIndex = findHeaderIndex_(currentHeaders, ["No PR", "PR No", "PR Number"]);
-    const assignIndex = findHeaderIndex_(currentHeaders, ["Assign PR Date", "Assign PR", "Assign Date"]);
-    existingValues.slice(1).forEach(function (row) {
-      const noPR = prIndex >= 0 ? String(row[prIndex] || "").trim() : "";
-      const assignDate = assignIndex >= 0 ? row[assignIndex] : "";
-      if (!noPR || !assignDate) return;
-      let key;
-      try { key = procurementBusinessKey_(noPR, assignDate); } catch (ignoreInvalidExistingDate) { return; }
-      const obj = {};
-      currentHeaders.forEach(function (header, i) { if (header) obj[header] = row[i]; });
-      existingByPR[key] = obj;
-    });
-  }
+  const currentHeaders = existingValues.length
+    ? existingValues[0].map(function (value) { return String(value || "").trim(); })
+    : headers.slice();
+  const prIndex = findHeaderIndex_(currentHeaders, ["No PR", "PR No", "PR Number"]);
+  const assignIndex = findHeaderIndex_(currentHeaders, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const statusIndex = findHeaderIndex_(currentHeaders, ["Status PR"]);
+  const idIndex = findHeaderIndex_(currentHeaders, ["Procurement ID"]);
+  const existingByPR = Object.create(null);
+  const existingIds = Object.create(null);
 
-  const now = new Date().toISOString();
+  existingValues.slice(1).forEach(function (displayRow, rowIndex) {
+    const noPR = prIndex >= 0 ? String(displayRow[prIndex] || "").trim() : "";
+    if (!noPR) return;
+    const assignDate = assignIndex >= 0 ? displayRow[assignIndex] : "";
+    const statusPR = statusIndex >= 0 ? displayRow[statusIndex] : "";
+    const key = procurementBusinessKey_(noPR, assignDate, statusPR);
+    if (existingByPR[key]) {
+      throw new Error("Sheet Procurement sudah memiliki duplikasi No PR/tahun: " + noPR + ". Perbaiki data duplikat sebelum replacement.");
+    }
+    const object = {};
+    currentHeaders.forEach(function (header, columnIndex) {
+      if (header) object[header] = displayRow[columnIndex];
+    });
+    existingByPR[key] = object;
+
+    const existingId = idIndex >= 0 ? String(displayRow[idIndex] || "").trim() : "";
+    if (existingId) {
+      if (existingIds[existingId]) throw new Error("Procurement ID duplikat ditemukan: " + existingId);
+      existingIds[existingId] = true;
+    }
+  });
+
+  const profile = getCurrentUserProfile_() || {};
   const actor = currentActorEmail_({});
+  const isSuperAdmin = normalizeRole_(profile.role) === "SUPER_ADMIN";
+  const now = new Date().toISOString();
+  const seenKeys = Object.create(null);
   const normalized = (Array.isArray(rows) ? rows : []).map(function (incoming) {
     const row = Object.assign({}, incoming || {});
     const noPR = String(row["No PR"] || row.noPR || "").trim();
+    if (!noPR) throw new Error("Replacement dibatalkan: setiap baris wajib memiliki No PR.");
+
     const assignDate = procurementAssignDateFromObject_(row);
-    const prYear = procurementYearFromAssignDate_(assignDate);
-    const old = existingByPR[procurementBusinessKey_(noPR, assignDate)] || {};
-    row["PR Year"] = prYear;
-    row["Procurement ID"] = row["Procurement ID"] || old["Procurement ID"] || ("PROC-" + Utilities.getUuid());
-    row["Owner Name"] = row["Owner Name"] || old["Owner Name"] || "";
-    row["Owner NIP"] = row["Owner NIP"] || old["Owner NIP"] || "";
-    row["Owner Email"] = row["Owner Email"] || old["Owner Email"] || "";
-    row["Version"] = Number(old["Version"] || row["Version"] || 0) + 1;
-    row["Created At"] = old["Created At"] || row["Created At"] || now;
-    row["Created By"] = old["Created By"] || row["Created By"] || actor;
+    const statusPR = String(row["Status PR"] || row.statuspr || "").trim();
+    const key = procurementBusinessKey_(noPR, assignDate, statusPR);
+    if (seenKeys[key]) {
+      throw new Error("Replacement dibatalkan: No PR/tahun duplikat dalam payload (" + noPR + ").");
+    }
+    seenKeys[key] = true;
+
+    const old = existingByPR[key] || {};
+    const oldId = String(old["Procurement ID"] || "").trim();
+    const procurementId = oldId || ("PROC-" + Utilities.getUuid());
+    if (!oldId && existingIds[procurementId]) {
+      throw new Error("Procurement ID baru bertabrakan dengan data yang sudah ada.");
+    }
+
+    row["No PR"] = noPR;
+    row["PR Year"] = String(assignDate == null ? "" : assignDate).trim()
+      ? procurementYearFromAssignDate_(assignDate)
+      : "";
+    row["Procurement ID"] = procurementId;
+    row["Owner Name"] = old["Owner Name"] ||
+      (isSuperAdmin ? String(row["Owner Name"] || "").trim() : String(profile.name || "").trim());
+    row["Owner NIP"] = old["Owner NIP"] ||
+      (isSuperAdmin ? String(row["Owner NIP"] || "").trim() : "");
+    row["Owner Email"] = old["Owner Email"] ||
+      (isSuperAdmin ? String(row["Owner Email"] || "").trim().toLowerCase() : actor);
+    row["Version"] = oldId ? Number(old["Version"] || 1) + 1 : 1;
+    row["Created At"] = old["Created At"] || now;
+    row["Created By"] = old["Created By"] || actor;
     row["Updated At"] = now;
     row["Updated By"] = actor;
     applyProcurementDerivedRoundState_(row);
@@ -5474,16 +5537,11 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
     });
   });
 
-  const lastRow = Math.max(sheet.getLastRow(), 1);
-  const lastColumn = Math.max(sheet.getLastColumn(), headers.length, 1);
-  sheet.getRange(1, 1, lastRow, lastColumn).clearContent();
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  replaceSheetContentsSafely_(sheet, headers, values);
   if (values.length) {
     forceTextColumns_(sheet, headers, 2, values.length);
-    sheet.getRange(2, 1, values.length, headers.length).setValues(values.map(sanitizeSpreadsheetRow_));
     applyProcurementDateFormats_(sheet, headers, 2, values.length);
   }
-  sheet.setFrozenRows(1);
   const revision = bumpSheetRevision_(sheet.getName());
   return {
     success: true,
