@@ -515,7 +515,113 @@ const deleteWithVersion = backendContext.deleteProcurement_(
 assert(deleteWithVersion.success && deletedRowNumber === 2,
   'DELETE rejected a valid current version.');
 
-backendContext.Utilities = { getUuid() { return 'SERVER-ACTIVITY-ID'; } };
+assert(backendContext.expectedVersionConflict_(0, 0, 'Workspace baru') === null,
+  'A new Workspace must accept its initial version zero.');
+
+const fingerprintOne = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 2 }]);
+const fingerprintSame = backendContext.procurementImportPayloadFingerprint_([{ B: 2, A: 1 }]);
+const fingerprintDifferent = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 3 }]);
+assert(fingerprintOne === fingerprintSame && fingerprintOne !== fingerprintDifferent,
+  'Smart Import payload fingerprint is not deterministic or does not detect changed payloads.');
+const receiptCache = {};
+backendContext.CacheService = {
+  getScriptCache() {
+    return {
+      get(key) { return receiptCache[key] || null; },
+      put(key, value) { receiptCache[key] = value; }
+    };
+  }
+};
+backendContext.rememberProcurementImportReceipt_(
+  buyerA.email, 'mutation-001', { success: true, importedCount: 1 }, fingerprintOne
+);
+const replayReceipt = backendContext.readProcurementImportReceipt_(
+  buyerA.email, 'mutation-001', fingerprintOne
+);
+assert(replayReceipt && replayReceipt.importedCount === 1,
+  'Smart Import did not return the original receipt for an identical retry.');
+expectDenied(
+  () => backendContext.readProcurementImportReceipt_(
+    buyerA.email, 'mutation-001', fingerprintDifferent
+  ),
+  'Smart Import accepted reuse of a ClientMutationId with a different payload.'
+);
+
+const uniqueCheckSheet = {
+  getDataRange() {
+    return { getDisplayValues() { return [
+      ['No PR', 'Assign PR Date', 'Status PR', 'Procurement ID'],
+      ['PR-DUP', '2026-01-15', 'ACTIVE', 'ID-ONE']
+    ]; } };
+  }
+};
+expectDenied(
+  () => backendContext.ensureUniqueProcurementPR_(
+    uniqueCheckSheet, 'PR-DUP', '2026-02-15', 0, 'ACTIVE'
+  ),
+  'ADD/EDIT allowed a duplicate No PR within the same Assign Date year.'
+);
+expectDenied(
+  () => backendContext.ensureUniqueProcurementId_({
+    getDataRange() {
+      return { getDisplayValues() { return [
+        ['Procurement ID'], ['ID-ONE']
+      ]; } };
+    }
+  }, 'ID-ONE', 0),
+  'ADD allowed a duplicate Procurement ID.'
+);
+
+const originalGetSheetRevision = backendContext.getSheetRevision_;
+const originalEnsureMetadata = backendContext.ensureProcurementMetadataColumns_;
+const originalProfile = backendContext.getCurrentUserProfile_;
+const originalActor = backendContext.currentActorEmail_;
+backendContext.getSheetRevision_ = () => 1;
+const replacementHeaders = ['Procurement ID', 'No PR', 'Assign PR Date', 'Status PR', 'Owner Email'];
+backendContext.ensureProcurementMetadataColumns_ = () => replacementHeaders;
+backendContext.getCurrentUserProfile_ = () => buyerA;
+backendContext.currentActorEmail_ = () => buyerA.email;
+const duplicateExistingSheet = {
+  getName() { return 'Admin'; },
+  getDataRange() {
+    return { getDisplayValues() { return [
+      replacementHeaders,
+      ['ID-1', 'PR-DUP', '2026-01-15', 'ACTIVE', buyerA.email],
+      ['ID-2', 'PR-DUP', '2026-02-15', 'ACTIVE', buyerA.email]
+    ]; } };
+  }
+};
+expectDenied(
+  () => backendContext.replaceProcurementRowsSafely_(duplicateExistingSheet, [], 1),
+  'Full Procurement replacement did not detect duplicate business keys already in the sheet.'
+);
+const duplicateIncomingSheet = {
+  getName() { return 'Admin'; },
+  getLastRow() { return 1; },
+  getLastColumn() { return replacementHeaders.length; },
+  getDataRange() { return { getDisplayValues() { return [replacementHeaders]; } }; }
+};
+expectDenied(
+  () => backendContext.replaceProcurementRowsSafely_(duplicateIncomingSheet, [
+    { 'No PR': 'PR-NEW', 'Assign PR Date': '2026-03-01', 'Status PR': 'ACTIVE' },
+    { 'No PR': 'PR-NEW', 'Assign PR Date': '2026-03-10', 'Status PR': 'ACTIVE' }
+  ], 1),
+  'Full Procurement replacement accepted duplicate business keys in the incoming payload.'
+);
+backendContext.getSheetRevision_ = originalGetSheetRevision;
+backendContext.ensureProcurementMetadataColumns_ = originalEnsureMetadata;
+backendContext.getCurrentUserProfile_ = originalProfile;
+backendContext.currentActorEmail_ = originalActor;
+
+backendContext.Utilities = {
+  getUuid() { return 'SERVER-ACTIVITY-ID'; },
+  DigestAlgorithm: { SHA_256: 'SHA_256' },
+  Charset: { UTF_8: 'UTF-8' },
+  computeDigest(algorithm, value) {
+    return Array.from(String(value)).map(character => character.charCodeAt(0) & 255);
+  },
+  base64EncodeWebSafe(bytes) { return Array.from(bytes).join('-'); }
+};
 let activityRow = null;
 backendContext.getOrCreateRecentActivitySheet_ = () => ({
   appendRow(row) { activityRow = row; },
