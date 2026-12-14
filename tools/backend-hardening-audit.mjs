@@ -187,6 +187,7 @@ const existingRow = [
 ];
 let writtenRow = null;
 const editSheet = {
+  getName() { return 'Admin'; },
   getDataRange() {
     return {
       getValues() { return [editHeaders, existingRow]; },
