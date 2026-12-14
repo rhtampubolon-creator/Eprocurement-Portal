@@ -817,9 +817,6 @@ function assertAllowedClientSheet_(sheetName) {
 
 function actionNeedsScriptLock_(action, body) {
   const readOnlyActions = [
-    "getFolderStructure",
-    "GET_PROCUREMENT_DOCUMENTS",
-    "LIST_PROCUREMENT_FILES",
     "LOOKUP_ITEM_NUMBER"
   ];
   if (readOnlyActions.indexOf(String(action || "").trim()) >= 0) return false;
@@ -1154,34 +1151,35 @@ function doGet(e) {
 
     if (action === "loadAll") {
       authorizeRead_("sheet", DEFAULT_SHEET_NAME);
-      return jsonOutput_(loadAllData_());
+      return jsonOutput_(readWithScriptLock_(function () { return loadAllData_(); }));
     }
 
     if (action === "GET_OVERDUE") {
       const profile = authorizeProcurementOverdueRead_();
-      return jsonOutput_(loadProcurementOverdueData_(profile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadProcurementOverdueData_(profile); }));
     }
 
     if (action === "loadWorkspace") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadWorkspaceData_(
-        e.parameter.noPR || "",
-        e.parameter.round || "R0",
-        e.parameter.procurementId || ""
-      ));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadWorkspaceData_(
+          e.parameter.noPR || "",
+          e.parameter.round || "R0",
+          e.parameter.procurementId || ""
+        );
+      }));
     }
 
     if (action === "loadRebidRequest") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadRebidRequest_(
-        e.parameter.noPR || "",
-        e.parameter.requestedRound || "R3"
-      ));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadRebidRequest_(e.parameter.noPR || "", e.parameter.requestedRound || "R3");
+      }));
     }
 
     if (action === "loadRecentActivity") {
       authorizeRead_("activity");
-      return jsonOutput_(loadRecentActivity_(e.parameter.limit || 50));
+      return jsonOutput_(readWithScriptLock_(function () { return loadRecentActivity_(e.parameter.limit || 50); }));
     }
 
     if (action === "multiUserStatus") {
@@ -1253,7 +1251,7 @@ function doGet(e) {
       String(e.parameter.sheet || DEFAULT_SHEET_NAME).trim()
     );
     const profile = authorizeRead_("sheet", sheetName);
-    return jsonOutput_(loadSheetData_(sheetName, profile));
+    return jsonOutput_(readWithScriptLock_(function () { return loadSheetData_(sheetName, profile); }));
 
   } catch (error) {
     return jsonOutput_({
@@ -1287,27 +1285,31 @@ function doPost(e) {
     if (action === "READ_SHEET") {
       const sheetName = assertAllowedClientSheet_(String(body.sheet || DEFAULT_SHEET_NAME).trim());
       const readProfile = authorizeRead_("sheet", sheetName);
-      return jsonOutput_(loadSheetData_(sheetName, readProfile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadSheetData_(sheetName, readProfile); }));
     }
     if (action === "loadAll") {
       authorizeRead_("sheet", DEFAULT_SHEET_NAME);
-      return jsonOutput_(loadAllData_());
+      return jsonOutput_(readWithScriptLock_(function () { return loadAllData_(); }));
     }
     if (action === "GET_OVERDUE") {
       const overdueProfile = authorizeProcurementOverdueRead_();
-      return jsonOutput_(loadProcurementOverdueData_(overdueProfile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadProcurementOverdueData_(overdueProfile); }));
     }
     if (action === "loadWorkspace") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadWorkspaceData_(body.noPR || "", body.round || "R0", body.procurementId || ""));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadWorkspaceData_(body.noPR || "", body.round || "R0", body.procurementId || "");
+      }));
     }
     if (action === "loadRebidRequest") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadRebidRequest_(body.noPR || "", body.requestedRound || "R3"));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadRebidRequest_(body.noPR || "", body.requestedRound || "R3");
+      }));
     }
     if (action === "loadRecentActivity") {
       authorizeRead_("activity");
-      return jsonOutput_(loadRecentActivity_(body.limit || 50));
+      return jsonOutput_(readWithScriptLock_(function () { return loadRecentActivity_(body.limit || 50); }));
     }
     if (action === "securityStatus") {
       requireSuperAdmin_();
@@ -2525,20 +2527,8 @@ function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel
     );
   }
   sheetName = expectedSheetName;
-  const currentRevision = getSheetRevision_(sheetName);
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
-
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data " + String(entityLabel || sheetName) + " berubah sejak halaman dibuka. Muat ulang sebelum menyimpan.",
-      currentRevision: currentRevision
-    };
-  }
-
+  const conflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
+  if (conflict) return conflict;
   return saveRowsToSheet_(sheetName, rows);
 }
 
@@ -2829,16 +2819,14 @@ function editProcurement_(sheet, formData, originalPR) {
     ensureUniqueProcurementPR_(sheet, newPR, assignDate, rowNumber);
 
     const currentVersion = versionColumn >= 0 ? Number(displayValues[index][versionColumn] || 1) : 1;
-    if (expectedVersion && expectedVersion !== currentVersion) {
-      return {
-        success: false,
-        conflict: true,
-        message: "Data Procurement telah diperbarui user lain. Muat ulang sebelum menyimpan.",
-        currentVersion: currentVersion,
-        updatedBy: valueByHeader_(displayValues[index], headers, "Updated By"),
-        updatedAt: valueByHeader_(displayValues[index], headers, "Updated At")
-      };
-    }
+    const versionConflict = expectedVersionConflict_(
+      expectedVersionRaw,
+      currentVersion,
+      "Procurement",
+      valueByHeader_(displayValues[index], headers, "Updated By"),
+      valueByHeader_(displayValues[index], headers, "Updated At")
+    );
+    if (versionConflict) return versionConflict;
 
     const nextVersion = currentVersion + 1;
     const now = new Date().toISOString();
@@ -2926,20 +2914,14 @@ function updateProcurementNote_(sheet, procurementId, note, expectedVersion) {
   assertCanEditProcurementRow_(headers, currentRow);
 
   const currentVersion = versionColumn >= 0 ? Number(currentRow[versionColumn] || 1) : 1;
-  const suppliedVersion = expectedVersion === "" || expectedVersion == null
-    ? 0
-    : Number(expectedVersion);
-
-  if (suppliedVersion && suppliedVersion !== currentVersion) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement telah diperbarui user lain. Muat ulang sebelum menyimpan Note.",
-      currentVersion: currentVersion,
-      updatedBy: updatedByColumn >= 0 ? currentRow[updatedByColumn] : "",
-      updatedAt: updatedAtColumn >= 0 ? currentRow[updatedAtColumn] : ""
-    };
-  }
+  const versionConflict = expectedVersionConflict_(
+    expectedVersion,
+    currentVersion,
+    "Note Procurement",
+    updatedByColumn >= 0 ? currentRow[updatedByColumn] : "",
+    updatedAtColumn >= 0 ? currentRow[updatedAtColumn] : ""
+  );
+  if (versionConflict) return versionConflict;
 
   const nextVersion = currentVersion + 1;
   const now = new Date().toISOString();
@@ -3080,15 +3062,8 @@ function clearOwnProcurement_(sheet, profile, expectedRevision) {
   if (!buyerEmail) throw new Error("Email akun BUYER tidak ditemukan.");
 
   const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null : Number(expectedRevision);
-  if (suppliedRevision !== null && (!Number.isFinite(suppliedRevision) || suppliedRevision !== currentRevision)) {
-    return {
-      success: false, conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang sebelum All Clear.",
-      currentRevision: currentRevision
-    };
-  }
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Procurement All Clear");
+  if (revisionConflict) return revisionConflict;
 
   const headers = ensureProcurementMetadataColumns_(sheet);
   const lastRow = sheet.getLastRow();
@@ -4404,16 +4379,14 @@ function saveWorkspaceData_(payload) {
     if (storedKey !== key && !(procurementId && storedKey === legacyKey)) continue;
 
     const currentVersion = Number(values[index][4] || 1);
-    if (incomingVersion && incomingVersion !== currentVersion) {
-      return {
-        success: false,
-        conflict: true,
-        message: "Data telah diperbarui user lain. Muat ulang sebelum menyimpan.",
-        currentVersion: currentVersion,
-        updatedBy: values[index][5] || "",
-        updatedAt: values[index][6] || ""
-      };
-    }
+    const versionConflict = expectedVersionConflict_(
+      payload.version,
+      currentVersion,
+      "Workspace",
+      values[index][5] || "",
+      values[index][6] || ""
+    );
+    if (versionConflict) return versionConflict;
 
     const nextVersion = currentVersion + 1;
     const rowNumber = index + 1;
@@ -4438,6 +4411,13 @@ function saveWorkspaceData_(payload) {
       chunkCount: storage.chunkCount
     };
   }
+
+  const newRecordVersionConflict = expectedVersionConflict_(
+    payload.version,
+    0,
+    "Workspace baru"
+  );
+  if (newRecordVersionConflict) return newRecordVersionConflict;
 
   const rowNumber = sheet.getLastRow() + 1;
   const version = 1;
@@ -4622,9 +4602,81 @@ function revisionPropertyKey_(sheetName) {
   return "MSW_SHEET_REVISION__" + String(sheetName || "").trim();
 }
 
+function expectedRevisionConflict_(sheetName, expectedRevision, entityLabel) {
+  const currentRevision = getSheetRevision_(sheetName);
+  if (expectedRevision === "" || expectedRevision == null) {
+    return {
+      success: false,
+      conflict: true,
+      missingRevision: true,
+      currentRevision: currentRevision,
+      message: "Request " + String(entityLabel || sheetName) +
+        " tidak menyertakan revision. Muat ulang data sebelum menyimpan."
+    };
+  }
+
+  const suppliedRevision = Number(expectedRevision);
+  if (!Number.isSafeInteger(suppliedRevision) ||
+      suppliedRevision < 0 ||
+      suppliedRevision !== currentRevision) {
+    return {
+      success: false,
+      conflict: true,
+      currentRevision: currentRevision,
+      message: "Data " + String(entityLabel || sheetName) +
+        " berubah sejak halaman dibuka. Muat ulang sebelum menyimpan."
+    };
+  }
+  return null;
+}
+
+function expectedVersionConflict_(expectedVersion, currentVersion, entityLabel, updatedBy, updatedAt) {
+  const current = Number(currentVersion);
+  if (expectedVersion === "" || expectedVersion == null) {
+    return {
+      success: false,
+      conflict: true,
+      missingVersion: true,
+      currentVersion: current,
+      updatedBy: updatedBy || "",
+      updatedAt: updatedAt || "",
+      message: "Request " + String(entityLabel || "data") +
+        " tidak menyertakan Version. Muat ulang data sebelum menyimpan."
+    };
+  }
+
+  const supplied = Number(expectedVersion);
+  if (!Number.isSafeInteger(supplied) || supplied < 0 || supplied !== current) {
+    return {
+      success: false,
+      conflict: true,
+      currentVersion: current,
+      updatedBy: updatedBy || "",
+      updatedAt: updatedAt || "",
+      message: "Data " + String(entityLabel || "Procurement") +
+        " telah berubah sejak dibuka. Muat ulang sebelum menyimpan."
+    };
+  }
+  return null;
+}
+
+function readWithScriptLock_(callback) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return callback();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function getSheetRevision_(sheetName) {
   const value = PropertiesService.getScriptProperties().getProperty(revisionPropertyKey_(sheetName));
-  return Number(value || 0);
+  const revision = Number(value || 0);
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error("Revision sheet '" + String(sheetName || "") + "' tidak valid. Hubungi administrator.");
+  }
+  return revision;
 }
 
 function bumpSheetRevision_(sheetName) {
@@ -5094,18 +5146,8 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   }
 
   const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
-
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang atau ulangi Smart Import.",
-      currentRevision: currentRevision
-    };
-  }
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Smart Import Procurement");
+  if (revisionConflict) return revisionConflict;
 
   const isBuyer = actor.role === "BUYER";
   const incomingRows = Array.isArray(rows) ? rows : [];
@@ -5314,19 +5356,8 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
 }
 
 function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
-  const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
-
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang sebelum Import atau All Clear.",
-      currentRevision: currentRevision
-    };
-  }
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Procurement replacement");
+  if (revisionConflict) return revisionConflict;
 
   const headers = ensureProcurementMetadataColumns_(sheet);
   const existingValues = sheet.getDataRange().getDisplayValues();
