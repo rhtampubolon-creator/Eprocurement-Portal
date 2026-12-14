@@ -1629,7 +1629,7 @@ function lookupItemNumberReference_(itemNumber) {
     return { success: false, found: false, message: "Item Number wajib diisi." };
   }
 
-  const referenceBook = SpreadsheetApp.openById(requiredScriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID"));
+  const referenceBook = SpreadsheetApp.openById(ITEM_REFERENCE_SPREADSHEET_ID);
   const reportSheet = getReferenceSheetByIdOrName_(
     referenceBook,
     ITEM_REFERENCE_REPORT_GID,
@@ -3247,7 +3247,7 @@ function findMasterTemplateFile_(templateType) {
     );
   }
 
-  const folder = DriveApp.getFolderById(requiredScriptProperty_("MASTER_TEMPLATE_FOLDER_ID"));
+  const folder = DriveApp.getFolderById(MASTER_TEMPLATE_FOLDER_ID);
   let newestExact = null;
   let newestExactTime = -1;
 
@@ -3626,10 +3626,10 @@ function listProcurementFiles_(payload) {
   let sourceLabel = "";
 
   if (requestedType === "TC_MASTER") {
-    sourceFolder = DriveApp.getFolderById(requiredScriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID"));
+    sourceFolder = DriveApp.getFolderById(MULTIPLE_EMAIL_TC_FOLDER_ID);
     sourceLabel = "Terms & Conditions";
   } else if (requestedType === "PROCUREMENT_MASTER") {
-    sourceFolder = DriveApp.getFolderById(requiredScriptProperty_("MASTER_TEMPLATE_FOLDER_ID"));
+    sourceFolder = DriveApp.getFolderById(MASTER_TEMPLATE_FOLDER_ID);
     sourceLabel = "Dokumen Master Procurement";
   } else {
     assertProcurementContextAccess_(payload, "read");
@@ -3791,7 +3791,7 @@ function extractDriveFolderId_(value) {
 
 function resolveProcurementRootFolder_(payload, noPR, description, createIfMissing) {
   payload = payload || {};
-  const configuredRootId = requiredScriptProperty_("PROCUREMENT_ROOT_FOLDER_ID");
+  const configuredRootId = PROCUREMENT_ROOT_FOLDER_ID;
   const normalizedPR = String(noPR || "").trim().toLowerCase();
   const normalizedDescription = String(description || "").trim();
 
