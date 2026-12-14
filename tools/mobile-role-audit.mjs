@@ -26,7 +26,7 @@ const checks = [
   ['EDIT protects Buyer ownership and creator metadata', /\["Owner Name", "Owner NIP", "Owner Email", "Created At", "Created By"\]/.test(backend)],
   ['backend Contract has contract management permission', /CONTRACT:\s*\[[\s\S]*?"contract\.manage"/.test(backend)],
   ['backend role enforcement is forced in production', /APP_ENV\s*===\s*"PRODUCTION"[\s\S]{0,80}\?\s*true/.test(backend)],
-  ['Procurement mutations are restricted to Admin sheet', /function getProcurementSheetOrThrow_/.test(backend) && /getProcurementSheetOrThrow_\\(body\\.sheet\\)/.test(backend)],
+  ['Procurement mutations are restricted to Admin sheet', /function getProcurementSheetOrThrow_/.test(backend) && backend.includes('getProcurementSheetOrThrow_(body.sheet)')],
   ['vendor request update requires server-side role validation', /function updateVendorRequest_\(body\)[\s\S]{0,180}requireVendorRequestUser_/.test(backend)],
   ['vendor activation requires APPROVED status', /status==="ACTIVE" && currentStatus!=="APPROVED"/.test(backend)],
   ['Vendor Requests module loads consolidated core', /(?:src|href)=["'][^"']*core\/core\.js/i.test(read('vendor-requests/index.html'))],
