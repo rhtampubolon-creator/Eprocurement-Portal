@@ -380,6 +380,7 @@ const editSheet = {
 backendContext.ensureProcurementMetadataColumns_ = () => editHeaders;
 backendContext.procurementAssignDateFromObject_ = () => '2026-01-01';
 backendContext.procurementYearFromAssignDate_ = () => '2026';
+const originalEnsureUniqueProcurementPR = backendContext.ensureUniqueProcurementPR_;
 backendContext.ensureUniqueProcurementPR_ = () => {};
 backendContext.currentActorEmail_ = () => buyerA.email;
 backendContext.forceTextColumns_ = () => {};
@@ -594,6 +595,7 @@ expectDenied(
   'Smart Import accepted reuse of a ClientMutationId with a different payload.'
 );
 
+backendContext.ensureUniqueProcurementPR_ = originalEnsureUniqueProcurementPR;
 const uniqueCheckSheet = {
   getDataRange() {
     return { getDisplayValues() { return [
