@@ -6058,7 +6058,10 @@ function exportXlsxAsPdf_(payload) {
   if (!payload || !payload.fileData) {
     throw new Error("Isi file (fileData) kosong, tidak ada yang bisa dikonversi ke PDF.");
   }
-  if (payload.noPR) assertProcurementContextAccess_(payload, "write");
+  if (!String(payload.noPR || "").trim()) {
+    throw new Error("No PR wajib diisi untuk export PDF Procurement.");
+  }
+  assertProcurementContextAccess_(payload, "write");
 
   const fileName = cleanFileName_(payload.fileName || "Document") + ".xlsx";
   const pdfName = cleanFileName_(payload.fileName || "Document") + ".pdf";
@@ -6140,10 +6143,10 @@ function exportXlsxAsPdf_(payload) {
 
 function createOutlookDraftEml_(payload) {
   payload = payload || {};
-
-  if (Array.isArray(payload.attachmentFileIds) && payload.attachmentFileIds.length) {
-    assertProcurementContextAccess_(payload, "read");
+  if (!String(payload.noPR || "").trim()) {
+    throw new Error("No PR wajib diisi untuk membuat Outlook Draft Procurement.");
   }
+  assertProcurementContextAccess_(payload, "read");
 
   const to = normalizeEmlRecipients_(payload.to);
   if (!to) throw new Error("Alamat penerima (To) belum tersedia.");
