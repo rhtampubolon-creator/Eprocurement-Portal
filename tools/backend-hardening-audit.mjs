@@ -379,6 +379,44 @@ assert(
   'EDIT regression test unexpectedly blocked the legitimate business field.'
 );
 
+backendContext.Utilities = { getUuid() { return 'SERVER-ACTIVITY-ID'; } };
+let activityRow = null;
+backendContext.getOrCreateRecentActivitySheet_ = () => ({
+  appendRow(row) { activityRow = row; },
+  getLastRow() { return 2; },
+  getRange() { return { setNumberFormat() {} }; }
+});
+const recentActivity = backendContext.logRecentActivity_({
+  id: 'SPOOFED-ID',
+  timestamp: '2000-01-01T00:00:00.000Z',
+  type: 'PROCUREMENT',
+  noPR: 'PR-A',
+  user: 'Buyer B',
+  userEmail: 'buyer.b@example.com',
+  userRole: 'SUPER_ADMIN',
+  status: 'Updated'
+});
+assert(activityRow && activityRow[0] === 'SERVER-ACTIVITY-ID',
+  'Recent Activity accepted a client-supplied activity ID.');
+assert(activityRow[1] !== '2000-01-01T00:00:00.000Z',
+  'Recent Activity accepted a client-supplied timestamp.');
+assert(activityRow[8] === 'Buyer A' &&
+       activityRow[10] === buyerA.email &&
+       activityRow[11] === 'BUYER',
+  'Recent Activity accepted a spoofed user identity or role.');
+expectDenied(
+  () => backendContext.logRecentActivity_({
+    type: 'PROCUREMENT', noPR: 'PR-B', status: 'Spoofed cross-Buyer event'
+  }),
+  'Buyer A logged Recent Activity against Buyer B Procurement.'
+);
+expectDenied(
+  () => backendContext.logRecentActivity_({
+    type: 'PROCUREMENT', status: 'Activity without Procurement context'
+  }),
+  'Buyer logged Procurement activity without a No PR context.'
+);
+
 const commonSource = fs.readFileSync(path.join(root, 'core', 'core.js'), 'utf8');
 const commonStart = commonSource.indexOf('(function installAuthenticatedFetch');
 const commonEnd = commonSource.indexOf('})();', commonStart) + 5;
