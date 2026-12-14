@@ -1081,7 +1081,7 @@ lucide.createIcons();
 
         cleanEmptyRows();
 
-        if (!Number.isSafeInteger(Number(lastSheetRevision)) || Number(lastSheetRevision) < 0) {
+        if (lastSheetRevision == null || !Number.isSafeInteger(Number(lastSheetRevision)) || Number(lastSheetRevision) < 0) {
           throw new Error("Revision Contract belum tersedia. Muat ulang data sebelum menyimpan.");
         }
 
