@@ -5157,6 +5157,12 @@ function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber, 
       }
     } catch (error) {
       if (String(error && error.message || "").indexOf("sudah digunakan") >= 0) throw error;
+      if (normalizeProcurementPR_(rowPR) === normalizeProcurementPR_(noPR)) {
+        throw new Error(
+          "No PR '" + noPR + "' sudah ada pada data lama dengan Assign PR Date yang tidak valid. " +
+          "Perbaiki record lama sebelum menambah atau mengubah No PR ini."
+        );
+      }
     }
   }
 }
@@ -5390,6 +5396,8 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
 
   const existingByKey = Object.create(null);
   const existingDuplicateKeys = [];
+  const existingIds = Object.create(null);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
   existingDisplayRows.forEach(function (displayRow, index) {
     const object = {};
     headers.forEach(function (header, columnIndex) {
@@ -5402,6 +5410,13 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     if (existingByKey[key]) {
       existingDuplicateKeys.push(noPR || key);
       return;
+    }
+    const existingId = idIndex >= 0 ? String(displayRow[idIndex] || "").trim() : "";
+    if (existingId) {
+      if (existingIds[existingId]) {
+        throw new Error("Smart Import dibatalkan karena Procurement ID duplikat ditemukan: " + existingId);
+      }
+      existingIds[existingId] = true;
     }
     existingByKey[key] = { index: index, rowNumber: index + 2, object: object };
   });
@@ -5416,6 +5431,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
 
   const ownershipConflicts = [];
   const prepared = [];
+  const generatedImportIds = Object.create(null);
   const seenBatchKeys = {};
   const invalidRows = [];
   const duplicateRows = [];
@@ -5479,9 +5495,12 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     merged["PR Year"] = prYear;
 
     const generatedId = "PROC-" + Utilities.getUuid();
-    merged["Procurement ID"] = existingEntry
-      ? (old["Procurement ID"] || generatedId)
-      : generatedId;
+    const retainedId = String(old["Procurement ID"] || "").trim();
+    if (!retainedId && (existingIds[generatedId] || generatedImportIds[generatedId])) {
+      throw new Error("Smart Import menghasilkan Procurement ID duplikat. Ulangi proses.");
+    }
+    if (!retainedId) generatedImportIds[generatedId] = true;
+    merged["Procurement ID"] = existingEntry ? (retainedId || generatedId) : generatedId;
 
     // Identitas Buyer tidak dipercaya dari file Excel. Buyer selalu memakai
     // akun aktif. Admin mempertahankan Buyer lama pada UPDATE; untuk baris NEW,
@@ -5633,6 +5652,7 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
   const isSuperAdmin = normalizeRole_(profile.role) === "SUPER_ADMIN";
   const now = new Date().toISOString();
   const seenKeys = Object.create(null);
+  const seenIds = Object.create(null);
   const normalized = (Array.isArray(rows) ? rows : []).map(function (incoming) {
     const row = Object.assign({}, incoming || {});
     const noPR = String(row["No PR"] || row.noPR || "").trim();
@@ -5649,9 +5669,10 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
     const old = existingByPR[key] || {};
     const oldId = String(old["Procurement ID"] || "").trim();
     const procurementId = oldId || ("PROC-" + Utilities.getUuid());
-    if (!oldId && existingIds[procurementId]) {
-      throw new Error("Procurement ID baru bertabrakan dengan data yang sudah ada.");
+    if ((!oldId && existingIds[procurementId]) || seenIds[procurementId]) {
+      throw new Error("Procurement ID duplikat ditemukan dalam replacement.");
     }
+    seenIds[procurementId] = true;
 
     row["No PR"] = noPR;
     row["PR Year"] = String(assignDate == null ? "" : assignDate).trim()
