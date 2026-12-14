@@ -143,7 +143,7 @@ expectDenied(
   'Buyer was granted global batch replacement permission.'
 );
 assert(
-  /if \\(isBuyer && existingEntry\\) \\{[\\s\\S]{0,700}oldOwnershipEmail !== actor\\.email/.test(backendSource),
+  /if \(isBuyer && existingEntry\) \{[\s\S]{0,700}oldOwnershipEmail !== actor\.email/.test(backendSource),
   'Buyer Smart Import does not reject updates to another owner.'
 );
 assert(
