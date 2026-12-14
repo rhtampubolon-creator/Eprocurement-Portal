@@ -69,11 +69,21 @@ function requiredScriptProperty_(name) {
 
 const APP_ENV = scriptProperty_("APP_ENV", "PRODUCTION").toUpperCase();
 
+function environmentScriptProperty_(name, fallbackValue) {
+  if (APP_ENV === "STAGING") {
+    return requiredScriptProperty_("STAGING_" + name);
+  }
+  return scriptProperty_(name, fallbackValue);
+}
+
 
 // Production hardening. Jalankan setupProductionSecurity_() satu kali dari
 // Apps Script editor sebelum deployment production. Secret tidak dikembalikan
 // ke frontend dan hanya disimpan pada Script Properties.
 function setupProductionSecurity_() {
+  if (APP_ENV === "STAGING") {
+    throw new Error("Jangan jalankan setupProductionSecurity_ pada project STAGING.");
+  }
   const props = PropertiesService.getScriptProperties();
   props.setProperty("APP_ENV", "PRODUCTION");
   props.setProperty("ROLE_ENFORCEMENT_ENABLED", "true");
@@ -122,36 +132,38 @@ function productionSecurityStatus_() {
 // Database EProcurement. Agreement Tracker memiliki spreadsheet terpisah dari Core Master.
 // Nilai di bawah adalah default dari file yang diberikan pengguna dan tetap dapat dioverride melalui Script Properties.
 // SPREADSHEET_ID lama dipertahankan sebagai fallback kompatibilitas.
-const LEGACY_SPREADSHEET_ID = scriptProperty_("SPREADSHEET_ID", "");
-const CORE_SPREADSHEET_ID = scriptProperty_(
+const LEGACY_SPREADSHEET_ID = APP_ENV === "STAGING"
+  ? ""
+  : scriptProperty_("SPREADSHEET_ID", "");
+const CORE_SPREADSHEET_ID = environmentScriptProperty_(
   "CORE_SPREADSHEET_ID",
   LEGACY_SPREADSHEET_ID || "1vZPcwjbkw0SORY7jAb5exmErIs5rp-uatYugxMXwt3A"
 );
-const OPERATION_SPREADSHEET_ID = scriptProperty_(
+const OPERATION_SPREADSHEET_ID = environmentScriptProperty_(
   "OPERATION_SPREADSHEET_ID",
   "12nzZY-xDRsmUHfsT6ksrS_X-v4AnU4bkXuQxoVWsQeU"
 );
-const ACTIVITY_SPREADSHEET_ID = scriptProperty_(
+const ACTIVITY_SPREADSHEET_ID = environmentScriptProperty_(
   "ACTIVITY_SPREADSHEET_ID",
   "1vnmkotagO3gtCj1IqoZz5GbPB_BEKZ1Y3RZQ37IuL9Q"
 );
-const SECURITY_SPREADSHEET_ID = scriptProperty_(
+const SECURITY_SPREADSHEET_ID = environmentScriptProperty_(
   "SECURITY_SPREADSHEET_ID",
   "1xvDtGoluXyKJu3k9VFhw-7vPva7HeXq6KF5avwYeCvM"
 );
-const AGREEMENT_TRACKER_SPREADSHEET_ID = scriptProperty_(
+const AGREEMENT_TRACKER_SPREADSHEET_ID = environmentScriptProperty_(
   "AGREEMENT_TRACKER_SPREADSHEET_ID",
   "1mt8IVTkDlrRB9Z6AaB3BfO1yTzVZEkOe3alqsn14QHI"
 );
 
 // Alias lama untuk status/diagnostik yang masih membaca SPREADSHEET_ID.
 const SPREADSHEET_ID = CORE_SPREADSHEET_ID;
-const PROCUREMENT_ROOT_FOLDER_ID = scriptProperty_("PROCUREMENT_ROOT_FOLDER_ID", "");
-const MULTIPLE_EMAIL_TC_FOLDER_ID = scriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", "");
+const PROCUREMENT_ROOT_FOLDER_ID = environmentScriptProperty_("PROCUREMENT_ROOT_FOLDER_ID", "");
+const MULTIPLE_EMAIL_TC_FOLDER_ID = environmentScriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", "");
 
 // Folder master permanen untuk template dokumen Procurement.
 // Template di folder ini hanya dibaca. File aslinya tidak diubah atau ditimpa.
-const MASTER_TEMPLATE_FOLDER_ID = scriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "");
+const MASTER_TEMPLATE_FOLDER_ID = environmentScriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "");
 const MASTER_TEMPLATE_DEFINITIONS = {
   BIDDERLIST: {
     aliases: ["Bidderlist.xlsx", "BidderList.xlsx"],
@@ -816,7 +828,7 @@ function actionNeedsScriptLock_(action, body) {
 
 // Referensi historis Item Number untuk RFQ (read-only lookup).
 // Spreadsheet sumber tidak diubah oleh E-Procurement.
-const ITEM_REFERENCE_SPREADSHEET_ID = scriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID", "");
+const ITEM_REFERENCE_SPREADSHEET_ID = environmentScriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID", "");
 const ITEM_REFERENCE_PREFERRED_SHEETS = ["Report", "List of WS"];
 const ITEM_REFERENCE_REPORT_GID = 1701097814;
 const ITEM_REFERENCE_LIST_WS_GID = 0;
@@ -824,9 +836,12 @@ const ITEM_REFERENCE_LIST_WS_GID = 0;
 // DEVELOPMENT tetap dapat dipakai oleh admin untuk stabilisasi.
 // STAGING/PRODUCTION sebaiknya mengaktifkan ROLE_ENFORCEMENT_ENABLED.
 const MULTI_USER_FOUNDATION_ENABLED = true;
-const ROLE_ENFORCEMENT_ENABLED = APP_ENV === "PRODUCTION"
+const ROLE_ENFORCEMENT_ENABLED = APP_ENV === "PRODUCTION" || APP_ENV === "STAGING"
   ? true
   : scriptBooleanProperty_("ROLE_ENFORCEMENT_ENABLED", true);
+
+// Konfigurasi STAGING harus fail-closed dan tidak boleh fallback ke database produksi.
+const STAGING_ENVIRONMENT_VALIDATION = validateStagingEnvironment_();
 
 const DEVELOPMENT_ADMIN_EMAILS = scriptProperty_(
   "DEVELOPMENT_ADMIN_EMAILS",
@@ -834,6 +849,59 @@ const DEVELOPMENT_ADMIN_EMAILS = scriptProperty_(
 ).split(",").map(function (email) {
   return String(email || "").trim().toLowerCase();
 }).filter(Boolean);
+
+function validateStagingEnvironment_() {
+  if (APP_ENV !== "STAGING") return { success: true, skipped: true };
+
+  if (!ROLE_ENFORCEMENT_ENABLED) {
+    throw new Error("ROLE_ENFORCEMENT_ENABLED wajib true pada STAGING.");
+  }
+  const marker = requiredScriptProperty_("STAGING_DATASET_MARKER");
+  if (marker !== "MSW_EPROCUREMENT_STAGING_ONLY") {
+    throw new Error("STAGING_DATASET_MARKER harus bernilai MSW_EPROCUREMENT_STAGING_ONLY.");
+  }
+  requiredScriptProperty_("AUTH_PEPPER");
+
+  const databaseIds = [
+    CORE_SPREADSHEET_ID,
+    OPERATION_SPREADSHEET_ID,
+    ACTIVITY_SPREADSHEET_ID,
+    SECURITY_SPREADSHEET_ID,
+    AGREEMENT_TRACKER_SPREADSHEET_ID
+  ].map(function (value) { return String(value || "").trim(); });
+  if (databaseIds.some(function (value) { return !value; })) {
+    throw new Error("Semua STAGING spreadsheet ID wajib dikonfigurasi.");
+  }
+  if (new Set(databaseIds).size !== databaseIds.length) {
+    throw new Error("STAGING spreadsheet ID harus menunjuk ke lima database terpisah.");
+  }
+
+  const productionDefaults = [
+    "1vZPcwjbkw0SORY7jAb5exmErIs5rp-uatYugxMXwt3A",
+    "12nzZY-xDRsmUHfsT6ksrS_X-v4AnU4bkXuQxoVWsQeU",
+    "1vnmkotagO3gtCj1IqoZz5GbPB_BEKZ1Y3RZQ37IuL9Q",
+    "1xvDtGoluXyKJu3k9VFhw-7vPva7HeXq6KF5avwYeCvM",
+    "1mt8IVTkDlrRB9Z6AaB3BfO1yTzVZEkOe3alqsn14QHI"
+  ];
+  if (databaseIds.some(function (id) { return productionDefaults.indexOf(id) >= 0; })) {
+    throw new Error("STAGING tidak boleh menggunakan spreadsheet ID default produksi.");
+  }
+
+  [
+    PROCUREMENT_ROOT_FOLDER_ID,
+    MULTIPLE_EMAIL_TC_FOLDER_ID,
+    MASTER_TEMPLATE_FOLDER_ID
+  ].forEach(function (id) {
+    if (!String(id || "").trim()) {
+      throw new Error("Semua STAGING folder ID wajib dikonfigurasi.");
+    }
+  });
+
+  if (ITEM_REFERENCE_SPREADSHEET_ID && databaseIds.indexOf(ITEM_REFERENCE_SPREADSHEET_ID) >= 0) {
+    throw new Error("STAGING item reference harus terpisah dari database aplikasi.");
+  }
+  return { success: true, environment: "STAGING", roleEnforcement: true };
+}
 
 const ROLE_PERMISSIONS = {
   SUPER_ADMIN: ["*"],
