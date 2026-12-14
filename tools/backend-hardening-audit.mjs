@@ -16,10 +16,20 @@ const backendContext = {
       return { text, setMimeType() { return this; } };
     }
   },
+  Session: { getActiveUser() { return { getEmail() { return ''; } }; } },
   console
 };
 vm.createContext(backendContext);
 vm.runInContext(backendSource, backendContext);
+
+const assert = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const expectDenied = (fn, message) => {
+  let denied = false;
+  try { fn(); } catch (_) { denied = true; }
+  assert(denied, message);
+};
 
 const sanitizationCases = [
   ['=IMPORTXML("https://example.invalid")', "'=IMPORTXML(\"https://example.invalid\")"],
@@ -29,26 +39,174 @@ const sanitizationCases = [
 ];
 for (const [input, expected] of sanitizationCases) {
   const actual = backendContext.sanitizeSpreadsheetCell_(input);
-  if (actual !== expected) throw new Error(`Formula guard failed: ${input} -> ${actual}`);
+  assert(actual === expected, `Formula guard failed: ${input} -> ${actual}`);
 }
 
-let denied = false;
-try {
-  backendContext.authorizeAction_('UNKNOWN_ACTION', {});
-} catch (error) {
-  denied = /tidak dikenali/.test(String(error.message || error));
-}
-if (!denied) throw new Error('Unknown backend action was not denied.');
+expectDenied(
+  () => backendContext.authorizeAction_('UNKNOWN_ACTION', {}),
+  'Unknown backend action was not denied.'
+);
 
 const getWithToken = JSON.parse(backendContext.doGet({ parameter: { authToken: 'secret' } }).text);
-if (getWithToken.success !== false || !/Token login tidak boleh/.test(getWithToken.message)) {
-  throw new Error('GET query token was not rejected.');
-}
+assert(
+  getWithToken.success === false && /Token login tidak boleh/.test(getWithToken.message),
+  'GET query token was not rejected.'
+);
 
 const health = JSON.parse(backendContext.doPost({
   postData: { contents: JSON.stringify({ action: 'HEALTH_CHECK' }) }
 }).text);
-if (!health.success || health.status !== 'ONLINE') throw new Error('POST health check failed.');
+assert(health.success && health.status === 'ONLINE', 'POST health check failed.');
+
+const adminPermissions = backendContext.permissionsForRole_('PROCUREMENT_ADMIN');
+const buyerPermissions = backendContext.permissionsForRole_('BUYER');
+assert(!adminPermissions.includes('procurement.view_all'),
+  'Procurement Admin must not receive full Procurement read permission.');
+assert(adminPermissions.includes('procurement.overdue.view_all'),
+  'Procurement Admin must retain the dedicated Overdue permission.');
+assert(buyerPermissions.includes('procurement.view_own') &&
+       !buyerPermissions.includes('procurement.view_all'),
+  'Buyer permission must remain own-data only.');
+
+const buyerA = {
+  email: 'buyer.a@example.com', name: 'Buyer A', role: 'BUYER',
+  active: true, found: true, permissions: buyerPermissions
+};
+const buyerB = {
+  email: 'buyer.b@example.com', name: 'Buyer B', role: 'BUYER',
+  active: true, found: true, permissions: buyerPermissions
+};
+const procurementAdmin = {
+  email: 'proc.admin@example.com', name: 'Procurement Admin', role: 'PROCUREMENT_ADMIN',
+  active: true, found: true, permissions: adminPermissions
+};
+
+backendContext.getCurrentUserProfile_ = () => buyerA;
+const mixedRows = [
+  { 'No PR': 'PR-A', 'Owner Email': 'buyer.a@example.com' },
+  { 'No PR': 'PR-B', 'Owner Email': 'buyer.b@example.com' },
+  { 'No PR': 'PR-A-LEGACY', 'Created By': 'buyer.a@example.com' },
+  { 'No PR': 'PR-UNKNOWN', 'Owner Email': '' }
+];
+const visibleRows = backendContext.filterRowsForProfile_(
+  backendContext.DEFAULT_SHEET_NAME, mixedRows, buyerA
+);
+assert(visibleRows.length === 2 &&
+       visibleRows.every(row => backendContext.procurementObjectOwnershipEmail_(row) === buyerA.email),
+  'Buyer read filter exposed another Buyer or unowned Procurement rows.');
+
+const sheetHeaders = ['Procurement ID', 'No PR', 'Owner Email', 'Created By'];
+const sheetRows = [
+  sheetHeaders,
+  ['ID-A', 'PR-A', 'buyer.a@example.com', ''],
+  ['ID-B', 'PR-B', 'buyer.b@example.com', '']
+];
+backendContext.enrichProcurementBuyerByPR_ = rows => rows;
+backendContext.getSpreadsheet_ = () => ({
+  getSheetByName() {
+    return {
+      getLastRow() { return 3; },
+      getDataRange() { return { getDisplayValues() { return sheetRows; } }; }
+    };
+  }
+});
+backendContext.assertProcurementContextAccess_({ noPR: 'PR-A' }, 'read');
+backendContext.assertProcurementContextAccess_({ procurementId: 'ID-A', noPR: 'PR-A' }, 'write');
+expectDenied(
+  () => backendContext.assertProcurementContextAccess_({ noPR: 'PR-B' }, 'read'),
+  'Buyer A accessed Buyer B workspace/document context.'
+);
+expectDenied(
+  () => backendContext.assertProcurementContextAccess_({ noPR: 'PR-B' }, 'write'),
+  'Buyer A modified Buyer B workspace/document context.'
+);
+expectDenied(
+  () => backendContext.assertProcurementContextAccess_({ procurementId: 'ID-A', noPR: 'PR-B' }, 'read'),
+  'Mismatched Procurement ID and No PR were accepted.'
+);
+backendContext.getCurrentUserProfile_ = () => procurementAdmin;
+expectDenied(
+  () => backendContext.assertProcurementContextAccess_({ noPR: 'PR-A' }, 'read'),
+  'Overdue-only Procurement Admin gained full workspace/document context.'
+);
+backendContext.authorizeProcurementOverdueRead_();
+expectDenied(
+  () => backendContext.authorizeRead_('sheet', backendContext.DEFAULT_SHEET_NAME),
+  'Procurement Admin read full Procurement sheet through READ_SHEET.'
+);
+
+backendContext.getCurrentUserProfile_ = () => buyerA;
+backendContext.assertCanEditProcurementRow_(sheetHeaders, sheetRows[1]);
+expectDenied(
+  () => backendContext.assertCanEditProcurementRow_(sheetHeaders, sheetRows[2]),
+  'Buyer A edited Buyer B Procurement row.'
+);
+backendContext.assertCanDeleteProcurementRow_(sheetHeaders, sheetRows[1]);
+expectDenied(
+  () => backendContext.assertCanDeleteProcurementRow_(sheetHeaders, sheetRows[2]),
+  'Buyer A deleted Buyer B Procurement row.'
+);
+assert(
+  backendContext.currentActorEmail_({ updatedBy: 'buyer.b@example.com' }) === buyerA.email,
+  'Client-supplied updatedBy spoofed the verified actor identity.'
+);
+
+// Exercise the real EDIT path with a hostile payload attempting to transfer ownership.
+const editHeaders = [
+  'No PR', 'Procurement ID', 'Owner Name', 'Owner NIP', 'Owner Email',
+  'Version', 'Created At', 'Created By', 'Updated At', 'Updated By',
+  'PR Year', 'Description'
+];
+const existingRow = [
+  'PR-A', 'ID-A', 'Buyer A', 'NIP-A', 'buyer.a@example.com',
+  '1', '2026-01-01', 'buyer.a@example.com', '2026-01-01',
+  'buyer.a@example.com', '2026', 'Original description'
+];
+let writtenRow = null;
+const editSheet = {
+  getDataRange() {
+    return {
+      getValues() { return [editHeaders, existingRow]; },
+      getDisplayValues() { return [editHeaders, existingRow]; }
+    };
+  },
+  getRange() {
+    return { setValues(rows) { writtenRow = rows[0]; } };
+  }
+};
+backendContext.ensureProcurementMetadataColumns_ = () => editHeaders;
+backendContext.procurementAssignDateFromObject_ = () => '2026-01-01';
+backendContext.procurementYearFromAssignDate_ = () => '2026';
+backendContext.ensureUniqueProcurementPR_ = () => {};
+backendContext.currentActorEmail_ = () => buyerA.email;
+backendContext.forceTextColumns_ = () => {};
+backendContext.applyProcurementDateFormats_ = () => {};
+backendContext.bumpSheetRevision_ = () => 2;
+backendContext.applyProcurementDerivedRoundState_ = () => {};
+backendContext.editProcurement_(editSheet, {
+  procurementId: 'ID-A',
+  'Owner Name': 'Buyer B',
+  'Owner NIP': 'NIP-B',
+  'Owner Email': 'buyer.b@example.com',
+  'Created At': '2099-01-01',
+  'Created By': 'buyer.b@example.com',
+  Description: 'Edited by Buyer A'
+}, 'PR-A');
+assert(Boolean(writtenRow), 'EDIT regression test did not write a row.');
+for (const [header, expected] of [
+  ['Owner Name', 'Buyer A'],
+  ['Owner NIP', 'NIP-A'],
+  ['Owner Email', 'buyer.a@example.com'],
+  ['Created At', '2026-01-01'],
+  ['Created By', 'buyer.a@example.com']
+]) {
+  assert(writtenRow[editHeaders.indexOf(header)] === expected,
+    `EDIT accepted tampered system metadata: ${header}`);
+}
+assert(
+  writtenRow[editHeaders.indexOf('Description')] === 'Edited by Buyer A',
+  'EDIT regression test unexpectedly blocked the legitimate business field.'
+);
 
 const commonSource = fs.readFileSync(path.join(root, 'core', 'core.js'), 'utf8');
 const commonStart = commonSource.indexOf('(function installAuthenticatedFetch');
@@ -84,14 +242,13 @@ await browserWindow.fetch(
   { cache: 'no-store' }
 );
 const postPayload = JSON.parse(capturedRequest?.init?.body || '{}');
-if (
-  capturedRequest?.input !== browserWindow.APP_CONFIG.GAS_URL ||
-  capturedRequest?.init?.method !== 'POST' ||
-  postPayload.action !== 'READ_SHEET' ||
-  postPayload.sheet !== 'Admin' ||
-  postPayload.authToken !== 'token-123'
-) {
-  throw new Error('Authenticated GET was not converted to a token-safe POST request.');
-}
+assert(
+  capturedRequest?.input === browserWindow.APP_CONFIG.GAS_URL &&
+  capturedRequest?.init?.method === 'POST' &&
+  postPayload.action === 'READ_SHEET' &&
+  postPayload.sheet === 'Admin' &&
+  postPayload.authToken === 'token-123',
+  'Authenticated GET was not converted to a token-safe POST request.'
+);
 
-console.log('Backend hardening audit OK: 6 security behavior groups.');
+console.log('Backend hardening audit OK: authentication, role boundaries, Buyer isolation, ownership immutability, and request integrity.');
