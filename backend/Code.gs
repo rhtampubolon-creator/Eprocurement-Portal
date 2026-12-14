@@ -1397,14 +1397,14 @@ function doPost(e) {
     // --------------------------
     if (action === "ADD") {
       return auditedJsonOutput_(effectiveAction, body, profile, addProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.data || {}
       ));
     }
 
     if (action === "EDIT") {
       return auditedJsonOutput_(effectiveAction, body, profile, editProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.data || {},
         body.originalPR
       ));
@@ -1412,7 +1412,7 @@ function doPost(e) {
 
     if (action === "UPDATE_PROCUREMENT_NOTE") {
       return auditedJsonOutput_(effectiveAction, body, profile, updateProcurementNote_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.procurementId || body["Procurement ID"] || "",
         body.note,
         body.expectedVersion
@@ -1421,7 +1421,7 @@ function doPost(e) {
 
     if (action === "CLEAR_OWN_PROCUREMENT") {
       return auditedJsonOutput_(effectiveAction, body, profile, clearOwnProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         profile,
         body.expectedRevision
       ));
@@ -1429,7 +1429,7 @@ function doPost(e) {
 
     if (action === "DELETE" || action === "DELETE_ROW") {
       return auditedJsonOutput_(effectiveAction, body, profile, deleteProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.originalPR || body.noPR,
         body.procurementId || body["Procurement ID"] || "",
         body.assignPRDate || body.assignprdate || ""
@@ -1438,7 +1438,7 @@ function doPost(e) {
 
     if (action === "BATCH_REPLACE_PROCUREMENT") {
       return auditedJsonOutput_(effectiveAction, body, profile, replaceProcurementRowsSafely_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         Array.isArray(body.rows) ? body.rows : [],
         body.expectedRevision
       ));
@@ -1446,7 +1446,7 @@ function doPost(e) {
 
     if (action === "BATCH_IMPORT_PROCUREMENT_BY_BUYER") {
       return auditedJsonOutput_(effectiveAction, body, profile, importProcurementRowsByBuyer_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         Array.isArray(body.rows) ? body.rows : [],
         body.expectedRevision,
         body.clientMutationId
@@ -1454,7 +1454,7 @@ function doPost(e) {
     }
 
     if (action === "NORMALIZE_PROCUREMENT_DATES") {
-      const targetSheet = getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME);
+      const targetSheet = getProcurementSheetOrThrow_(body.sheet);
       const result = normalizeExistingProcurementDates_(targetSheet);
       PropertiesService.getScriptProperties().setProperty(
         procurementDateMigrationKey_(targetSheet),
@@ -1464,7 +1464,7 @@ function doPost(e) {
     }
 
     if (action === "MIGRATE_PROCUREMENT_IDENTIFIERS") {
-      const targetSheet = getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME);
+      const targetSheet = getProcurementSheetOrThrow_(body.sheet);
       const headers = ensureProcurementMetadataColumns_(targetSheet);
       return auditedJsonOutput_(effectiveAction, body, profile, Object.assign(
         { success: true, message: "Migrasi Procurement ID dan PR Year selesai." },
@@ -3951,7 +3951,7 @@ function getUsdIdrRate_() {
 function saveBidderListToProcurement_(payload) {
   payload = payload || {};
 
-  const sheet = getSheetOrThrow_(payload.sheet || DEFAULT_SHEET_NAME);
+  const sheet = getProcurementSheetOrThrow_(payload.sheet);
   const noPR = String(payload.noPR || "").trim();
   const round = normalizeRound_(payload.round) || "R0";
   if (!noPR) throw new Error("No PR wajib diisi.");
@@ -5350,6 +5350,14 @@ function getSheetOrThrow_(sheetName) {
   }
 
   return sheet;
+}
+
+function getProcurementSheetOrThrow_(sheetName) {
+  const requested = String(sheetName || DEFAULT_SHEET_NAME).trim();
+  if (requested !== DEFAULT_SHEET_NAME) {
+    throw new Error("Aksi Procurement hanya boleh memproses sheet '" + DEFAULT_SHEET_NAME + "'.");
+  }
+  return getSheetOrThrow_(DEFAULT_SHEET_NAME);
 }
 
 function getHeadersOrThrow_(sheet) {
