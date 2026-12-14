@@ -5004,23 +5004,14 @@ function ensureProcurementIdentifierMigration_(sheet, headers, force) {
     updatedYears: 0
   };
 
-  let lock = null;
-  try {
-    lock = LockService.getScriptLock();
-    if (!lock.tryLock(5000)) {
-      return { skipped: true, locked: true, updatedIds: 0, updatedYears: 0 };
-    }
-    if (!force && properties.getProperty(key) === "1") {
-      return { skipped: true, updatedIds: 0, updatedYears: 0 };
-    }
-    const result = backfillProcurementIdentifiers_(sheet, headers);
-    properties.setProperty(key, "1");
-    return result;
-  } finally {
-    if (lock) {
-      try { lock.releaseLock(); } catch (ignore) {}
-    }
+  // Semua jalur web read/write sudah memegang ScriptLock sebelum memanggil
+  // metadata migration. Jangan mengambil ScriptLock kedua di sini.
+  const result = backfillProcurementIdentifiers_(sheet, headers);
+  if (result.updatedIds || result.updatedYears) {
+    bumpSheetRevision_(sheet.getName());
   }
+  properties.setProperty(key, "1");
+  return result;
 }
 
 function backfillProcurementIdentifiers_(sheet, headers) {
