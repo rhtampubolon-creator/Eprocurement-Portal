@@ -13,6 +13,12 @@ const adminRoleStart = backend.indexOf('  PROCUREMENT_ADMIN: [');
 const adminRole = backend.slice(adminRoleStart, backend.indexOf('  BUYER:', adminRoleStart));
 const contextGuardStart = backend.indexOf('function assertProcurementContextAccess_');
 const contextGuard = backend.slice(contextGuardStart, backend.indexOf('function ', contextGuardStart + 10));
+const ownerKeyStart = backend.indexOf('function procurementOwnerKey_');
+const ownerKeyEnd = backend.indexOf('function procurementUserNamesByEmail_', ownerKeyStart);
+const ownerKeySource = backend.slice(ownerKeyStart, ownerKeyEnd);
+const ownerEnrichmentStart = backend.indexOf('function enrichProcurementBuyerByPR_');
+const ownerEnrichmentEnd = backend.indexOf('function authorizeProcurementOverdueRead_', ownerEnrichmentStart);
+const ownerEnrichmentSource = backend.slice(ownerEnrichmentStart, ownerEnrichmentEnd);
 const checks = [
   ['frontend production mode', /ENVIRONMENT:\s*"production"/.test(config)],
   ['frontend has no spreadsheet URLs', !/docs\.google\.com\/spreadsheets\/d\//.test(config)],
@@ -35,7 +41,7 @@ const checks = [
   ['Vendor own-profile edit preserves Company identity key', /companyIdentityFields[\s\S]{0,450}existingRow\[columnIndex\]/.test(backend)],
   ['Recent Activity is bound to the caller Procurement context', /function logRecentActivity_\(activity\)[\s\S]{0,900}assertProcurementContextAccess_/.test(backend)],
   ['Recent Activity actor, role, ID, and timestamp are server-derived', /function logRecentActivity_\(activity\)[\s\S]{0,1700}id: Utilities\.getUuid\(\)[\s\S]{0,100}timestamp: now\.toISOString\(\)[\s\S]{0,500}user: cleanActivityText_\(profile\.name/.test(backend)],
-  ['Procurement ownership enrichment is year-scoped and ignores Updated By', /function procurementOwnerKey_\(value, assignDate\)[\s\S]{0,550}procurementYearFromAssignDate_/.test(backend) && /function enrichProcurementBuyerByPR_\(rows\)[\s\S]{0,1200}Owner Email", "Created By"[\s\S]{0,120}conflicted/.test(backend)],
+  ['Procurement ownership enrichment is year-scoped and ignores Updated By', ownerKeySource.includes('procurementYearFromAssignDate_(assignDate)') && ownerEnrichmentSource.includes('"Owner Email", "Created By"') && !ownerEnrichmentSource.includes('"Updated By"') && ownerEnrichmentSource.includes('owner.conflicted = true')],
   ['EML attachment roots use environment-isolated folder IDs', /function assertAllowedEmlAttachmentFile_\(file, payload\)[\s\S]{0,180}MULTIPLE_EMAIL_TC_FOLDER_ID,[\s\S]{0,80}MASTER_TEMPLATE_FOLDER_ID/.test(backend)],
   ['STAGING requires explicit isolated resources', /requiredScriptProperty_\("STAGING_" \+ name\)/.test(backend) && /STAGING_DATASET_MARKER/.test(backend)],
   ['STAGING forces role enforcement', /APP_ENV === "PRODUCTION" \|\| APP_ENV === "STAGING"/.test(backend)],
