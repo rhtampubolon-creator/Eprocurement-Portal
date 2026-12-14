@@ -142,6 +142,15 @@ expectDenied(
   () => backendContext.authorizeAction_('BATCH_REPLACE_PROCUREMENT', {}),
   'Buyer was granted global batch replacement permission.'
 );
+backendContext.getSheetOrThrow_ = name => ({ name });
+assert(
+  backendContext.getProcurementSheetOrThrow_('Admin').name === 'Admin',
+  'Procurement action did not resolve the Admin sheet.'
+);
+expectDenied(
+  () => backendContext.getProcurementSheetOrThrow_('Company'),
+  'Buyer could redirect a Procurement action to the Company sheet.'
+);
 assert(
   /if \(isBuyer && existingEntry\) \{[\s\S]{0,700}oldOwnershipEmail !== actor\.email/.test(backendSource),
   'Buyer Smart Import does not reject updates to another owner.'
