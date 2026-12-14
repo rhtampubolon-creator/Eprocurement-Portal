@@ -4893,6 +4893,36 @@ function bumpSheetRevision_(sheetName) {
   return next;
 }
 
+function ensureProcurementVersionBackfill_(sheet, headers) {
+  const versionIndex = findHeaderIndex_(headers, ["Version"]);
+  const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
+  const lastRow = sheet.getLastRow();
+  if (versionIndex < 0 || lastRow < 2) return 0;
+
+  const values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+  const versions = [];
+  let updatedCount = 0;
+  values.forEach(function (row) {
+    const hasRecord = (prIndex >= 0 && String(row[prIndex] || "").trim()) ||
+      (idIndex >= 0 && String(row[idIndex] || "").trim());
+    let version = Number(row[versionIndex] || 0);
+    if (hasRecord && (!Number.isSafeInteger(version) || version < 1)) {
+      version = 1;
+      updatedCount++;
+    }
+    versions.push([hasRecord ? version : (row[versionIndex] || "")]);
+  });
+
+  if (updatedCount) {
+    sheet.getRange(2, versionIndex + 1, versions.length, 1).setValues(versions);
+    try { sheet.getRange(2, versionIndex + 1, versions.length, 1).setNumberFormat("0"); } catch (ignore) {}
+    // Backfill is a real data migration; invalidate stale full-sheet snapshots.
+    bumpSheetRevision_(sheet.getName());
+  }
+  return updatedCount;
+}
+
 function ensureProcurementMetadataColumns_(sheet) {
   let headers = getHeadersOrThrow_(sheet);
 
@@ -4956,6 +4986,7 @@ function ensureProcurementMetadataColumns_(sheet) {
     }
   });
 
+  ensureProcurementVersionBackfill_(sheet, headers);
   ensureProcurementIdentifierMigration_(sheet, headers);
   return headers;
 }
