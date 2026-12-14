@@ -3222,29 +3222,56 @@ function clearOwnProcurement_(sheet, profile, expectedRevision) {
   // ScriptLock sudah diambil di doPost sehingga request lain tidak dapat
   // menyisipkan atau memindahkan record melalui backend saat proses berlangsung.
   const verified = sheet.getRange(2, 1, lastRow - 1, width).getDisplayValues();
+  const snapshots = targets.map(function (rowNumber) {
+    const range = sheet.getRange(rowNumber, 1, 1, width);
+    return {
+      rowNumber: rowNumber,
+      values: range.getValues()[0],
+      formulas: range.getFormulas()[0]
+    };
+  });
   targets.forEach(function (rowNumber) {
     if (procurementRowOwnershipEmail_(headers, verified[rowNumber - 2]) !== buyerEmail) {
       throw new Error("Ownership berubah saat All Clear. Proses dibatalkan.");
     }
   });
 
-  // Hanya hapus konten baris yang sudah terverifikasi. Tidak memakai deleteRow:
-  // aman ketika target mencakup semua baris, dan posisi record Buyer lain tetap.
-  // Pengelompokan baris berurutan mengurangi pemanggilan Spreadsheet API.
-  let start = targets[0];
-  let previous = start;
-  for (let index = 1; index <= targets.length; index++) {
-    const next = index < targets.length ? targets[index] : -1;
-    if (next === previous + 1) {
-      previous = next;
-      continue;
-    }
-    sheet.getRange(start, 1, previous - start + 1, width).clearContent();
-    if (next > 0) { start = next; previous = next; }
-  }
-
-  SpreadsheetApp.flush();
+  // Revision dinaikkan sebelum mutasi. Jika write/rollback gagal, seluruh tab
+  // lama tetap dipaksa refresh dan tidak dapat menyimpan snapshot yang stale.
   const revision = bumpSheetRevision_(sheet.getName());
+  try {
+    // Hapus hanya baris yang telah diverifikasi. Pengelompokan baris berurutan
+    // mengurangi pemanggilan Spreadsheet API dan mempertahankan posisi Buyer lain.
+    let start = targets[0];
+    let previous = start;
+    for (let index = 1; index <= targets.length; index++) {
+      const next = index < targets.length ? targets[index] : -1;
+      if (next === previous + 1) {
+        previous = next;
+        continue;
+      }
+      sheet.getRange(start, 1, previous - start + 1, width).clearContent();
+      if (next > 0) { start = next; previous = next; }
+    }
+    SpreadsheetApp.flush();
+  } catch (clearError) {
+    try {
+      snapshots.forEach(function (snapshot) {
+        const restoredRow = snapshot.values.map(function (value, columnIndex) {
+          return snapshot.formulas[columnIndex] || value;
+        });
+        sheet.getRange(snapshot.rowNumber, 1, 1, width).setValues([restoredRow]);
+      });
+      SpreadsheetApp.flush();
+    } catch (rollbackError) {
+      throw new Error(
+        "All Clear gagal dan pemulihan record Buyer juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(clearError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw clearError;
+  }
   return {
     success: true,
     message: targets.length + " data Procurement milik " + buyerEmail + " berhasil dihapus.",
