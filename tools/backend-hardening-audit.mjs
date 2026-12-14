@@ -89,7 +89,7 @@ const mixedRows = [
   { 'No PR': 'PR-UNKNOWN', 'Owner Email': '' }
 ];
 const visibleRows = backendContext.filterRowsForProfile_(
-  backendContext.DEFAULT_SHEET_NAME, mixedRows, buyerA
+  'Admin', mixedRows, buyerA
 );
 assert(visibleRows.length === 2 &&
        visibleRows.every(row => backendContext.procurementObjectOwnershipEmail_(row) === buyerA.email),
@@ -131,7 +131,7 @@ expectDenied(
 );
 backendContext.authorizeProcurementOverdueRead_();
 expectDenied(
-  () => backendContext.authorizeRead_('sheet', backendContext.DEFAULT_SHEET_NAME),
+  () => backendContext.authorizeRead_('sheet', 'Admin'),
   'Procurement Admin read full Procurement sheet through READ_SHEET.'
 );
 
