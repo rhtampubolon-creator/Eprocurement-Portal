@@ -446,6 +446,17 @@ expectDenied(
   'Buyer logged Procurement activity without a No PR context.'
 );
 
+expectDenied(
+  () => backendContext.exportXlsxAsPdf_({ fileData: 'dGVzdA==' }),
+  'PDF export accepted a request without Procurement context.'
+);
+expectDenied(
+  () => backendContext.createOutlookDraftEml_({
+    to: 'vendor@example.com', subject: 'Test', body: 'Test'
+  }),
+  'Outlook draft creation accepted a request without Procurement context.'
+);
+
 const commonSource = fs.readFileSync(path.join(root, 'core', 'core.js'), 'utf8');
 const commonStart = commonSource.indexOf('(function installAuthenticatedFetch');
 const commonEnd = commonSource.indexOf('})();', commonStart) + 5;
