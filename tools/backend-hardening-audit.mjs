@@ -174,6 +174,7 @@ const sheetRows = [
   ['ID-A', 'PR-A', 'buyer.a@example.com', ''],
   ['ID-B', 'PR-B', 'buyer.b@example.com', '']
 ];
+const originalEnrichProcurementBuyerByPR = backendContext.enrichProcurementBuyerByPR_;
 backendContext.enrichProcurementBuyerByPR_ = rows => rows;
 backendContext.getSpreadsheet_ = () => ({
   getSheetByName() {
@@ -210,14 +211,13 @@ expectDenied(
 
 backendContext.getCurrentUserProfile_ = () => buyerA;
 backendContext.procurementUserNamesByEmail_ = () => ({});
+backendContext.enrichProcurementBuyerByPR_ = originalEnrichProcurementBuyerByPR;
 const yearSeparatedRows = backendContext.enrichProcurementBuyerByPR_([
   { 'No PR': 'PR-REUSE', 'Assign PR Date': '2025-01-15', 'Owner Email': buyerA.email, 'Owner Name': 'Buyer A' },
   { 'No PR': 'PR-REUSE', 'Assign PR Date': '2026-01-15', 'Owner Email': buyerB.email, 'Owner Name': 'Buyer B' },
   { 'No PR': 'PR-REUSE', 'Assign PR Date': '2025-02-15', 'Updated By': buyerB.email },
   { 'No PR': 'PR-REUSE', 'Assign PR Date': '2026-02-15', 'Updated By': buyerA.email }
 ]);
-console.log('DEBUG owner keys:', ['2025-01-15','2025-02-15','2026-01-15','2026-02-15'].map(date => backendContext.procurementOwnerKey_('PR-REUSE', date)));
-console.log('DEBUG owner rows:', yearSeparatedRows.map(row => ({ date: row['Assign PR Date'], owner: row['Owner Email'], createdBy: row['Created By'], updatedBy: row['Updated By'] })));
 assert(yearSeparatedRows[2]['Owner Email'] === buyerA.email &&
        yearSeparatedRows[3]['Owner Email'] === buyerB.email,
   'Procurement owner enrichment crossed PR years or treated Updated By as owner.');
