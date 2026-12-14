@@ -79,6 +79,7 @@ const checks = [
   ['Extended Rebid duplicate keys fail closed', /function saveRebidRequest_\(payload\)[\s\S]{0,2000}matchingIndexes\.length > 1/.test(backend)],
   ['Company full-sheet replacement requires expected Revision', /replaceRowsWithRevision_\(\s*body\.sheet,\s*body\.rows,\s*body\.expectedRevision,\s*"Company"/.test(backend)],
   ['Company CRUD mutations advance the sheet Revision', /function addCompanyRow_\(sheet, rowData\)[\s\S]{0,650}bumpSheetRevision_/.test(backend) && /function editCompanyRow_\(sheet, rowData, originalNoCompany\)[\s\S]{0,2600}bumpSheetRevision_/.test(backend) && /function deleteCompanyRow_\(sheet, originalNoCompany\)[\s\S]{0,500}bumpSheetRevision_/.test(backend)],
+  ['Buyer All Clear snapshots and restores targeted rows on failure', /function clearOwnProcurement_\(sheet, profile, expectedRevision\)[\s\S]{0,3600}const snapshots = targets\.map[\s\S]{0,2600}rollbackError/.test(backend)],
 ];
 let failed=0;
 for (const [name, ok] of checks) {
