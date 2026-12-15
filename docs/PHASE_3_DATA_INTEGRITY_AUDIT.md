@@ -60,9 +60,9 @@ The backend hardening regression covers expected Version/Revision behavior, stal
 
 1. **Google Sheets is not a transactional database.** Single-range writes and rollback snapshots reduce partial-write risk, but a failed rollback or a multi-sheet operation can still require manual recovery.
 2. **Manual spreadsheet edits do not automatically advance ScriptProperties revisions.** Revision checks reliably cover application writes and the backend's own migrations; direct edits made outside the application remain an operational control gap.
-3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company and Vendor Request row-level updates should be considered for a later row-version migration. Company key uniqueness and sheet revision tracking are now enforced, but they do not replace per-row stale-edit detection.
+3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company and Vendor Requests now have row-level Version checks. Remaining modules should be prioritized according to write frequency and business impact.
 4. **Legacy offline queues can carry stale revisions.** They now fail with a conflict rather than overwrite newer server data; users may need to reload and reconcile pending changes.
-5. **Smart Import receipts use ScriptCache with a six-hour TTL.** The cache is an optimization; business-key upsert and revision checks prevent duplicate row creation on a retry, but this is not a permanent idempotency ledger.
+5. **Smart Import uses a durable idempotency ledger.** Committed receipts survive ScriptCache expiry and can be replayed by actor plus ClientMutationId. Prepared writes are reconciled using row mutation markers; partial or ambiguous outcomes fail closed and require manual reconciliation. Ledger retention and archival policy should be defined before high-volume production rollout.
 6. **Live staging validation remains outstanding.** Configure isolated staging resources and credentials before release sign-off.
 
 ## 6. Release status
@@ -103,4 +103,4 @@ Implemented on `feature/phase-1-security`:
 - If no rows were committed and the Revision is unchanged, the same mutation can be retried. Partial or ambiguous writes fail closed and require reconciliation instead of risking duplicate updates.
 - Successful retries return the original durable result with `replayed: true`.
 
-Regression coverage now checks durable receipt persistence, replay, payload-fingerprint mismatch rejection, and safe handling of a PROCESSING ledger entry. CI results are required before this sub-phase is considered complete. Live staging remains deferred.
+Regression coverage now checks durable receipt persistence, replay, payload-fingerprint mismatch rejection, safe PROCESSING retries, and recovery of a PREPARED transaction from row mutation markers. CI results are required before this sub-phase is considered complete. Live staging remains deferred.
