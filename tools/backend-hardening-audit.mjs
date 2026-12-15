@@ -303,11 +303,13 @@ const vendorProfile = {
 const companyHeaders = ['No Company', 'Company Name', 'Email', 'Version'];
 const companyExisting = ['C-001', 'Vendor A Ltd', 'vendor.a@example.com', '1'];
 let companyWritten = null;
+let companyDeletedRow = null;
 const companySheetMock = {
   getName() { return 'Company'; },
   getLastColumn() { return companyHeaders.length; },
   getLastRow() { return 2; },
   getDataRange() { return { getDisplayValues() { return [companyHeaders, companyExisting]; } }; },
+  deleteRow(rowNumber) { companyDeletedRow = rowNumber; },
   getRange(row, column, rowCount, columnCount) {
     if (row === 1) return { getDisplayValues() { return [companyHeaders]; } };
     if (row === 2 && column === 1 && columnCount === 1) {
@@ -330,6 +332,18 @@ assert(companyWritten && companyWritten[0] === 'C-001',
   'Vendor changed its Company ownership identifier through EDIT_COMPANY.');
 assert(companyWritten[1] === 'Vendor A Updated',
   'Vendor could not edit a permitted non-identity Company field.');
+
+companyWritten = null;
+const staleCompanyEdit = backendContext.editCompanyRow_(companySheetMock, {
+  'Company Name': 'Must not overwrite newer Company data'
+}, 'C-001', 0);
+assert(staleCompanyEdit.conflict && companyWritten === null,
+  'Company EDIT accepted a stale Version or wrote after a Version conflict.');
+
+const staleCompanyDelete = backendContext.deleteCompanyRow_(companySheetMock, 'C-001', 0);
+assert(staleCompanyDelete.conflict && companyDeletedRow === null,
+  'Company DELETE accepted a stale Version or deleted after a Version conflict.');
+
 backendContext.getCurrentUserProfile_ = () => buyerA;
 
 const companyIntegritySheet = {
