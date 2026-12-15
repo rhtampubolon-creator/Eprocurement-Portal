@@ -300,13 +300,24 @@ const vendorProfile = {
   companyId: 'C-001', active: true, found: true,
   permissions: backendContext.permissionsForRole_('VENDOR')
 };
-const companyHeaders = ['No Company', 'Company Name', 'Email'];
-const companyExisting = ['C-001', 'Vendor A Ltd', 'vendor.a@example.com'];
+const companyHeaders = ['No Company', 'Company Name', 'Email', 'Version'];
+const companyExisting = ['C-001', 'Vendor A Ltd', 'vendor.a@example.com', '1'];
 let companyWritten = null;
 const companySheetMock = {
   getName() { return 'Company'; },
+  getLastColumn() { return companyHeaders.length; },
+  getLastRow() { return 2; },
   getDataRange() { return { getDisplayValues() { return [companyHeaders, companyExisting]; } }; },
-  getRange() { return { setValues(rows) { companyWritten = rows[0]; } }; }
+  getRange(row, column, rowCount, columnCount) {
+    if (row === 1) return { getDisplayValues() { return [companyHeaders]; } };
+    if (row === 2 && column === 1 && columnCount === 1) {
+      return { getDisplayValues() { return [['C-001']]; } };
+    }
+    if (row === 2 && column === 4 && columnCount === 1) {
+      return { getValues() { return [[1]]; }, setValues() {}, setNumberFormat() {} };
+    }
+    return { setValues(rows) { companyWritten = rows[0]; } };
+  }
 };
 backendContext.getCurrentUserProfile_ = () => vendorProfile;
 backendContext.forceTextColumns_ = () => {};
@@ -314,7 +325,7 @@ backendContext.editCompanyRow_(companySheetMock, {
   'No Company': 'C-999',
   'Company Name': 'Vendor A Updated',
   Email: 'changed@example.com'
-}, 'C-001');
+}, 'C-001', 1);
 assert(companyWritten && companyWritten[0] === 'C-001',
   'Vendor changed its Company ownership identifier through EDIT_COMPANY.');
 assert(companyWritten[1] === 'Vendor A Updated',
