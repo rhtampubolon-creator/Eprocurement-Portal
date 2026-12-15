@@ -666,7 +666,12 @@ backendContext.Utilities = {
   DigestAlgorithm: { SHA_256: 'SHA_256' },
   Charset: { UTF_8: 'UTF-8' },
   computeDigest(algorithm, value) {
-    return Array.from(String(value)).map(character => character.charCodeAt(0) & 255);
+    let hash = 2166136261;
+    for (const character of String(value)) {
+      hash ^= character.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
+    }
+    return Array.from({ length: 32 }, (_, index) => (hash >>> ((index % 4) * 8)) & 255);
   },
   base64EncodeWebSafe(bytes) { return Array.from(bytes).join('-'); }
 };
