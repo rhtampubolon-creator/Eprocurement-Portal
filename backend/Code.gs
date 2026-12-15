@@ -1099,15 +1099,31 @@ function agreementRowValues_(data){
   return AGREEMENT_TRACKER_HEADERS.map(h=>h==="% Complete"?Math.max(0,Math.min(100,Number(data[h])||0)):sanitizeSpreadsheetCell_(String(data[h]??"")));
 }
 function addAgreementTracker_(data){
+function assertUniqueAgreementWorkOrder_(values, workOrder, excludedRowNumber) {
+  const key = String(workOrder == null ? "" : workOrder).trim().toLowerCase();
+  if (!key) return [];
+  const source = Array.isArray(values) ? values : [];
+  const matches = [];
+  for (let index = 1; index < source.length; index++) {
+    if (index + 1 === Number(excludedRowNumber || 0)) continue;
+    if (String(source[index][0] || "").trim().toLowerCase() === key) matches.push(index + 1);
+  }
+  if (matches.length > 1) {
+    throw new Error("Work Order '" + String(workOrder).trim() + "' memiliki lebih dari satu record (" +
+      matches.slice(0, 5).join(", ") + "). Operasi dibatalkan sampai duplikasi diperbaiki.");
+  }
+  return matches;
+}
+
+
   const sheet=ensureAgreementTrackerSheet_(); const work=String(data["Work Order"]||"").trim();
   if(!work) throw new Error("Work Order wajib diisi.");
   const values=sheet.getDataRange().getDisplayValues();
-  // Idempotent seperti save modul lain: replay Pending Sync tidak membuat error/duplikat.
-  for(let i=1;i<values.length;i++){
-    if(String(values[i][0]||"").trim().toLowerCase()===work.toLowerCase()){
-      sheet.getRange(i+1,1,1,AGREEMENT_TRACKER_HEADERS.length).setValues([agreementRowValues_(data)]);
-      return {success:true,message:"Agreement Tracker sudah ada dan telah disinkronkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
-    }
+  // Idempotent upsert, tetapi jangan menebak record jika sheet sudah memiliki duplikasi.
+  const matches = assertUniqueAgreementWorkOrder_(values, work, 0);
+  if (matches.length === 1) {
+    sheet.getRange(matches[0],1,1,AGREEMENT_TRACKER_HEADERS.length).setValues([agreementRowValues_(data)]);
+    return {success:true,message:"Agreement Tracker sudah ada dan telah disinkronkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
   }
   sheet.appendRow(agreementRowValues_(data));
   return {success:true,message:"Agreement Tracker berhasil ditambahkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
@@ -1126,10 +1142,14 @@ function findAgreementRow_(values, workOrder, description){
 function editAgreementTracker_(data, originalWorkOrder, originalDescription){
   const sheet=ensureAgreementTrackerSheet_(); const old=String(originalWorkOrder||"").trim(); const work=String(data["Work Order"]||"").trim();
   const values=sheet.getDataRange().getDisplayValues();
-  let rowNumber=findAgreementRow_(values,old,originalDescription);
+  const oldMatches = assertUniqueAgreementWorkOrder_(values, old, 0);
+  let rowNumber = oldMatches.length === 1 ? oldMatches[0] : findAgreementRow_(values,old,originalDescription);
   // Kompatibilitas Pending Sync versi lama: bila identitas lama tidak ditemukan,
   // cari Work Order terbaru. Jika tetap tidak ada, perlakukan sebagai Add (upsert).
-  if(rowNumber<0 && work) rowNumber=findAgreementRow_(values,work,data["Description"]||"");
+  if(rowNumber<0 && work) {
+    const newMatches = assertUniqueAgreementWorkOrder_(values, work, 0);
+    rowNumber = newMatches.length === 1 ? newMatches[0] : findAgreementRow_(values,work,data["Description"]||"");
+  }
   if(rowNumber<0){
     if(!work) throw new Error("Work Order wajib diisi.");
     sheet.appendRow(agreementRowValues_(data));
@@ -1141,7 +1161,8 @@ function editAgreementTracker_(data, originalWorkOrder, originalDescription){
 }
 function deleteAgreementTracker_(workOrder, description){
   const sheet=ensureAgreementTrackerSheet_(); const values=sheet.getDataRange().getDisplayValues();
-  const rowNumber=findAgreementRow_(values,workOrder,description);
+  const matches = assertUniqueAgreementWorkOrder_(values, workOrder, 0);
+  const rowNumber = matches.length === 1 ? matches[0] : findAgreementRow_(values,workOrder,description);
   if(rowNumber>0){sheet.deleteRow(rowNumber);return {success:true,message:"Agreement Tracker berhasil dihapus.",revision:bumpSheetRevision_(sheet.getName())};}
   // Delete dibuat idempotent agar replay queue lama tidak gagal terus-menerus.
   return {success:true,message:"Agreement Tracker sudah tidak ada; tidak ada perubahan tambahan.",revision:getSheetRevision_(sheet.getName())};
@@ -2698,7 +2719,31 @@ function buildIncomingHeaders_(sheet, rows) {
 ========================================================= */
 
 function addCompanyRow_(sheet, rowData) {
+function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
+  const key = String(noCompany == null ? "" : noCompany).trim().toLowerCase();
+  if (!key) throw new Error("No Company wajib diisi.");
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) throw new Error("Sheet Company belum mempunyai header.");
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  if (keyColumn < 0) throw new Error("Kolom 'No Company' tidak ditemukan.");
+  const duplicates = [];
+  for (let index = 1; index < values.length; index++) {
+    const rowNumber = index + 1;
+    if (rowNumber === Number(excludedRowNumber || 0)) continue;
+    const existing = String(values[index][keyColumn] || "").trim().toLowerCase();
+    if (existing && existing === key) duplicates.push(rowNumber);
+  }
+  if (duplicates.length) {
+    throw new Error("No Company '" + String(noCompany).trim() + "' sudah digunakan pada baris " + duplicates.slice(0, 5).join(", ") + ".");
+  }
+  return true;
+}
+
+
   const headers = getHeadersOrThrow_(sheet);
+  const noCompany = getObjectValue_(rowData || {}, "No Company");
+  assertUniqueCompanyNo_(sheet, noCompany, 0);
   const rowIndex = sheet.getLastRow() + 1;
 
   const row = headers.map(function (header) {
@@ -2735,6 +2780,13 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
   }
 
   const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
+  const matchingOriginalRows = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (key && String(values[scan][keyColumn] || "").trim() === key) matchingOriginalRows.push(scan + 1);
+  }
+  if (matchingOriginalRows.length > 1) {
+    throw new Error("No Company '" + key + "' tidak unik. Edit dibatalkan agar baris yang salah tidak tertimpa.");
+  }
 
   for (let index = 1; index < values.length; index++) {
     if (key && String(values[index][keyColumn] || "").trim() === key) {
@@ -2758,6 +2810,7 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
           ? normalizeCellValue_(rowData[header])
           : existingRow[columnIndex];
       });
+      assertUniqueCompanyNo_(sheet, newRow[keyColumn], index + 1);
 
       forceTextColumns_(sheet, headers, index + 1, 1);
       sheet.getRange(index + 1, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
