@@ -2883,11 +2883,11 @@ function editCompanyRow_(sheet, rowData, originalNoCompany, expectedVersion) {
   const vendorOwnEdit = ROLE_ENFORCEMENT_ENABLED &&
     !roleHasPermission_(profile, "company.manage") &&
     roleHasPermission_(profile, "company.edit_own");
-  const identityFields = ["nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"];
+  const companyIdentityFields = ["nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"];
   const newRow = headers.map(function (header, columnIndex) {
     const normalized = String(header || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
     if (header === "Version") return currentVersion + 1;
-    if (vendorOwnEdit && identityFields.indexOf(normalized) >= 0) return existingRow[columnIndex];
+    if (vendorOwnEdit && companyIdentityFields.indexOf(normalized) >= 0) return existingRow[columnIndex];
     return Object.prototype.hasOwnProperty.call(rowData || {}, header)
       ? normalizeCellValue_(rowData[header]) : existingRow[columnIndex];
   });

@@ -23,14 +23,14 @@ async function loadRequests(){
     if(isBuyer&&data.unreadCount) await api({action:"MARK_VENDOR_NOTIFICATIONS_READ"});
   }catch(e){toast(e.message)}
 }
-function renderRow(r){const action=isAdmin?`<div class="admin-box"><select data-status="${esc(r.requestId)}">${statuses.map(s=>`<option ${s===r.status?'selected':''}>${s}</option>`).join("")}</select><textarea data-note="${esc(r.requestId)}" rows="2" placeholder="Catatan Admin">${esc(r.adminNote)}</textarea><button data-version="${Number(r.version)||0}" onclick="updateRequest('${esc(r.requestId)}')">Update</button></div>`:"";
+function renderRow(r){const action=isAdmin?`<div class="admin-box"><select data-status="${esc(r.requestId)}">${statuses.map(s=>`<option ${s===r.status?'selected':''}>${s}</option>`).join("")}</select><textarea data-note="${esc(r.requestId)}" rows="2" placeholder="Catatan Admin">${esc(r.adminNote)}</textarea><button data-request-id="${esc(r.requestId)}" data-version="${Number(r.version)||0}" onclick="updateRequest('${esc(r.requestId)}')">Update</button></div>`:"";
   return `<tr><td>${esc(r.requestId)}</td><td><b>${esc(r.companyName)}</b><br>${esc(r.category)}</td><td>${esc(r.picName)}<br>${esc(r.vendorEmail)}<br>${esc(r.vendorContact)}</td><td>${esc(r.buyerName)}<br>${esc(r.buyerEmail)}</td><td><span class="status">${esc(r.status)}</span></td><td>${esc(r.priority)}</td><td>${esc(r.adminNote)||"-"}</td><td>${esc(r.updatedAt||r.createdAt)}</td>${isAdmin?`<td>${action}</td>`:"<td>-</td>"}</tr>`}
 window.updateRequest=async function(id){
   if(isUser){toast("Akun USER hanya dapat melihat data");return;}
   try{
     const status=document.querySelector(`[data-status="${CSS.escape(id)}"]`).value;
     const adminNote=document.querySelector(`[data-note="${CSS.escape(id)}"]`).value;
-    const button=document.querySelector(`button[data-version][onclick="updateRequest('${id}')"]`);
+    const button=document.querySelector(`button[data-request-id="${CSS.escape(id)}"][data-version]`);
     const expectedVersion=Number(button?.dataset.version||0);
     if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1){
       await loadRequests();
