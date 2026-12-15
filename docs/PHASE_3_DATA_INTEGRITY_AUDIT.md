@@ -21,7 +21,8 @@ Make concurrent updates safe, prevent stale writes, avoid duplicate business rec
 | Workspace | Require Version 0 for create and the current Version for update; reject ambiguous duplicate workspace keys. | Prevent stale saves and ambiguous record updates. |
 | Extended Rebid | Add/migrate a Version column, return it on read, require it on save, and reject duplicate request keys. | Protect repeated and concurrent rebid updates. |
 | Full-sheet replacement | Require an explicit expected Revision for Procurement, Contract, Agreement Tracker, and Company replacement. | A missing revision is no longer treated as a wildcard. |
-| Company CRUD | Increment the Company sheet revision on ADD, EDIT, and DELETE. | Keep full-sheet replacement conflict detection in sync with row mutations. |
+| Company CRUD | Increment the Company sheet revision on ADD, EDIT, and DELETE; require a non-empty unique No Company key and reject ambiguous edit/delete targets. | Prevent duplicate identities and wrong-row changes. |
+| Agreement Tracker CRUD | Resolve Work Order keys uniquely for ADD/upsert, EDIT, and DELETE; reject ambiguous duplicates. | Prevent an operation from silently updating or deleting the first matching duplicate record. |
 | Smart Import | Require ClientMutationId, bind its cache receipt to a deterministic payload fingerprint, reject ID reuse with a different payload, and reject duplicate existing No PR/year keys. | Safer retries and clearer duplicate detection. |
 | Procurement identity | Generate Procurement IDs on the server and check No PR/year and ID uniqueness. | Reduce duplicate or client-supplied identifiers. |
 | Full-sheet writes | Write the replacement matrix before clearing trailing data; retain a snapshot and restore it if a write/clear fails. | Reduce destructive partial replacement. |
@@ -41,25 +42,25 @@ Make concurrent updates safe, prevent stale writes, avoid duplicate business rec
 
 ## 4. Automated validation
 
-Latest completed run: **GitHub Actions — Phase 1 Security Regression**, run #157.
+Latest completed validation: **GitHub Actions — Phase 1 Security Regression**, push run #171 / PR run #172.
 
 | Validation | Result |
 |---|---|
 | Apps Script syntax | PASS |
-| Project validation | PASS — 28 JavaScript files, 14 HTML files, 78 total files |
-| Security audit | PASS — 57 checks |
+| Project validation | PASS — 28 JavaScript files, 14 HTML files, 79 total files |
+| Security audit | PASS — 59 checks |
 | Backend hardening regression | PASS |
 | Session stability audit | PASS — 13 checks |
 | Mobile/role audit | PASS — 21 checks |
 | Optional live staging cross-Buyer test | SKIPPED — staging secrets/environment are not configured |
 
-The backend hardening regression covers expected Version/Revision behavior, stale deletes, read-lock acquisition/release, safe replacement rollback, Smart Import fingerprinting, unique Procurement identifiers, duplicate business keys, and legacy Version backfill.
+The backend hardening regression covers expected Version/Revision behavior, stale deletes, read-lock acquisition/release, safe replacement rollback, Smart Import fingerprinting, unique Procurement identifiers, duplicate business keys, Company and Agreement key integrity, and legacy Version backfill.
 
 ## 5. Remaining risks and follow-up work
 
 1. **Google Sheets is not a transactional database.** Single-range writes and rollback snapshots reduce partial-write risk, but a failed rollback or a multi-sheet operation can still require manual recovery.
 2. **Manual spreadsheet edits do not automatically advance ScriptProperties revisions.** Revision checks reliably cover application writes and the backend's own migrations; direct edits made outside the application remain an operational control gap.
-3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company row-level edits and Vendor Request status changes should be considered for a later row-version migration.
+3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company and Vendor Request row-level updates should be considered for a later row-version migration. Company key uniqueness and sheet revision tracking are now enforced, but they do not replace per-row stale-edit detection.
 4. **Legacy offline queues can carry stale revisions.** They now fail with a conflict rather than overwrite newer server data; users may need to reload and reconcile pending changes.
 5. **Smart Import receipts use ScriptCache with a six-hour TTL.** The cache is an optimization; business-key upsert and revision checks prevent duplicate row creation on a retry, but this is not a permanent idempotency ledger.
 6. **Live staging validation remains outstanding.** Configure isolated staging resources and credentials before release sign-off.
