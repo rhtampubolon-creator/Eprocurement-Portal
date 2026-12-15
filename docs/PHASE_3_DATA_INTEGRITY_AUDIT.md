@@ -97,7 +97,7 @@ Implemented on `feature/phase-1-security`:
 
 - Smart Import receipts are persisted in a dedicated `Procurement Import Ledger` sheet inside the Core spreadsheet; ScriptCache is no longer the source of truth.
 - Each ledger record is scoped to the authenticated actor and ClientMutationId and binds the key to a deterministic payload fingerprint.
-- The ledger records PROCESSING, PREPARED, and COMMITTED states, including base/target Revision, prepared business keys, and result JSON.
+- The ledger records PROCESSING, PREPARED, and COMMITTED states, including base/target Revision, prepared-key count and fingerprint, and result JSON. This avoids storing an unbounded key list in one Google Sheets cell.
 - Each Procurement row changed by Smart Import records the server-generated Last Import Mutation ID marker.
 - If the client retries after a completed write but before the receipt is finalized, the backend verifies all prepared business keys against mutation markers and safely reconstructs the committed receipt.
 - If no rows were committed and the Revision is unchanged, the same mutation can be retried. Partial or ambiguous writes fail closed and require reconciliation instead of risking duplicate updates.

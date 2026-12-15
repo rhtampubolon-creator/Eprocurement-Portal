@@ -1054,8 +1054,8 @@ const PROCUREMENT_METADATA_HEADERS = [
 const PROCUREMENT_IMPORT_LEDGER_SHEET_NAME = "Procurement Import Ledger";
 const PROCUREMENT_IMPORT_LEDGER_HEADERS = [
   "Mutation Key", "Actor Email", "Client Mutation ID", "Payload Fingerprint",
-  "Status", "Base Revision", "Target Revision", "Prepared Keys JSON",
-  "Result JSON", "Created At", "Updated At", "Error Message"
+  "Status", "Base Revision", "Target Revision", "Prepared Key Count",
+  "Prepared Keys Fingerprint", "Result JSON", "Created At", "Updated At", "Error Message"
 ];
 
 const PROCUREMENT_SYSTEM_HEADERS = [
@@ -5689,10 +5689,27 @@ function beginProcurementImportMutation_(actorEmail, mutationId, payloadFingerpr
   return { replayed: false };
 }
 
+function procurementImportPreparedKeysFingerprint_(keys) {
+  const canonicalKeys = (Array.isArray(keys) ? keys : []).map(function (key) {
+    return String(key || "").trim();
+  }).sort();
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify(canonicalKeys),
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
 function markPreparedProcurementImport_(actorEmail, mutationId, payloadFingerprint, baseRevision, targetRevision, preparedKeys, plannedResult) {
+  const keys = Array.isArray(preparedKeys) ? preparedKeys : [];
   upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
-    "Status": "PREPARED", "Base Revision": Number(baseRevision), "Target Revision": Number(targetRevision),
-    "Prepared Keys JSON": JSON.stringify(preparedKeys || []), "Result JSON": JSON.stringify(plannedResult || {}),
+    "Status": "PREPARED",
+    "Base Revision": Number(baseRevision),
+    "Target Revision": Number(targetRevision),
+    "Prepared Key Count": keys.length,
+    "Prepared Keys Fingerprint": procurementImportPreparedKeysFingerprint_(keys),
+    "Result JSON": JSON.stringify(plannedResult || {}),
     "Error Message": ""
   });
 }
@@ -5710,9 +5727,11 @@ function reconcilePreparedProcurementImport_(record, actorEmail, mutationId, pay
   if (!procurementSheet) throw new Error("Smart Import terhenti pada tahap penulisan. Rekonsiliasi diperlukan sebelum retry.");
   const baseRevision = Number(procurementImportLedgerField_(record, "Base Revision"));
   const targetRevision = Number(procurementImportLedgerField_(record, "Target Revision"));
-  const preparedKeys = JSON.parse(String(procurementImportLedgerField_(record, "Prepared Keys JSON") || "[]"));
+  const expectedKeyCount = Number(procurementImportLedgerField_(record, "Prepared Key Count"));
+  const expectedKeysFingerprint = String(procurementImportLedgerField_(record, "Prepared Keys Fingerprint") || "");
   const plannedResult = JSON.parse(String(procurementImportLedgerField_(record, "Result JSON") || "{}"));
-  if (!preparedKeys.length || !Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(targetRevision)) {
+  if (!Number.isSafeInteger(expectedKeyCount) || expectedKeyCount < 1 || !expectedKeysFingerprint ||
+      !Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(targetRevision)) {
     throw new Error("Smart Import Ledger tidak memiliki metadata rekonsiliasi yang lengkap.");
   }
 
@@ -5726,21 +5745,21 @@ function reconcilePreparedProcurementImport_(record, actorEmail, mutationId, pay
     throw new Error("Kolom rekonsiliasi Smart Import tidak tersedia pada Procurement.");
   }
 
-  let markedCount = 0;
-  preparedKeys.forEach(function (expectedKey) {
-    const matches = [];
-    for (let i = 1; i < values.length; i++) {
-      const businessKey = importMatchKey_(values[i][prIndex], values[i][assignIndex]) ||
-        (idIndex >= 0 && String(values[i][idIndex] || "").trim()
-          ? "ID|" + String(values[i][idIndex]).trim()
-          : "");
-      if (businessKey === expectedKey) matches.push(values[i]);
-    }
-    if (matches.length === 1 && String(matches[0][mutationIndex] || "").trim() === mutationId) markedCount++;
-  });
+  const markedKeys = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][mutationIndex] || "").trim() !== mutationId) continue;
+    const businessKey = importMatchKey_(values[i][prIndex], values[i][assignIndex]) ||
+      (idIndex >= 0 && String(values[i][idIndex] || "").trim()
+        ? "ID|" + String(values[i][idIndex]).trim()
+        : "");
+    if (businessKey) markedKeys.push(businessKey);
+  }
+  const markedCount = markedKeys.length;
+  const allMarkersMatch = markedCount === expectedKeyCount &&
+    procurementImportPreparedKeysFingerprint_(markedKeys) === expectedKeysFingerprint;
 
   const currentRevision = getSheetRevision_(procurementSheet.getName());
-  if (markedCount === preparedKeys.length) {
+  if (allMarkersMatch) {
     if (currentRevision === baseRevision) bumpSheetRevision_(procurementSheet.getName());
     else if (currentRevision < targetRevision) {
       throw new Error("Revision Procurement tidak konsisten dengan marker Smart Import. Rekonsiliasi manual diperlukan.");
