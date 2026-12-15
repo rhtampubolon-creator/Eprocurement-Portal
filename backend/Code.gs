@@ -1047,7 +1047,15 @@ const PROCUREMENT_METADATA_HEADERS = [
   "Created At",
   "Created By",
   "Updated At",
-  "Updated By"
+  "Updated By",
+  "Last Import Mutation ID"
+];
+
+const PROCUREMENT_IMPORT_LEDGER_SHEET_NAME = "Procurement Import Ledger";
+const PROCUREMENT_IMPORT_LEDGER_HEADERS = [
+  "Mutation Key", "Actor Email", "Client Mutation ID", "Payload Fingerprint",
+  "Status", "Base Revision", "Target Revision", "Prepared Keys JSON",
+  "Result JSON", "Created At", "Updated At", "Error Message"
 ];
 
 const PROCUREMENT_SYSTEM_HEADERS = [
@@ -5152,6 +5160,7 @@ function ensureProcurementMetadataColumns_(sheet) {
     sheet.getRange(1, startColumn, 1, missing.length).setValues([missing]);
     headers = headers.concat(missing);
     sheet.getRange(2, startColumn, Math.max(sheet.getMaxRows() - 1, 1), missing.length).setNumberFormat("@");
+    if (missing.indexOf("Last Import Mutation ID") >= 0) bumpSheetRevision_(sheet.getName());
   }
 
   // Kolom teknis diletakkan di kanan dan disembunyikan agar tampilan sheet
@@ -5591,46 +5600,183 @@ function procurementImportPayloadFingerprint_(rows) {
   return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 
-function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprint) {
+function ensureProcurementImportLedgerSheet_() {
+  const spreadsheet = getSpreadsheet_(DEFAULT_SHEET_NAME);
+  let sheet = spreadsheet.getSheetByName(PROCUREMENT_IMPORT_LEDGER_SHEET_NAME);
+  if (!sheet) sheet = spreadsheet.insertSheet(PROCUREMENT_IMPORT_LEDGER_SHEET_NAME);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, PROCUREMENT_IMPORT_LEDGER_HEADERS.length).setValues([PROCUREMENT_IMPORT_LEDGER_HEADERS]);
+    try { sheet.setFrozenRows(1); } catch (ignore) {}
+    try { sheet.hideSheet(); } catch (ignore) {}
+    return sheet;
+  }
+  const lastColumn = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  const missing = PROCUREMENT_IMPORT_LEDGER_HEADERS.filter(function (header) {
+    return findHeaderIndex_(headers, [header]) < 0;
+  });
+  if (missing.length) sheet.getRange(1, headers.length + 1, 1, missing.length).setValues([missing]);
+  return sheet;
+}
+
+function findProcurementImportLedgerRecord_(actorEmail, mutationId) {
+  const sheet = ensureProcurementImportLedgerSheet_();
+  const range = sheet.getDataRange();
+  const values = range.getValues();
+  const headers = range.getDisplayValues()[0] || [];
+  if (values.length < 2) return { sheet: sheet, headers: headers, rowNumber: 0, row: null };
+  const keyIndex = findHeaderIndex_(headers, ["Mutation Key"]);
+  if (keyIndex < 0) throw new Error("Kolom Mutation Key pada Smart Import Ledger tidak ditemukan.");
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
-  if (!key) return null;
-  let raw = "";
-  try { raw = CacheService.getScriptCache().get(key) || ""; }
-  catch (cacheError) {
-    Logger.log("Smart Import receipt cache read failed: " + errorMessage_(cacheError));
-    return null;
+  const matches = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][keyIndex] || "").trim() === key) matches.push(i + 1);
   }
-  if (!raw) return null;
-  try {
-    const stored = JSON.parse(raw);
-    // Backward compatibility for receipts created before fingerprinting.
-    if (stored && stored.result) {
-      if (stored.payloadFingerprint && stored.payloadFingerprint !== payloadFingerprint) {
-        throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
-      }
-      return stored.result;
+  if (matches.length > 1) throw new Error("Smart Import Ledger memiliki ClientMutationId duplikat. Rekonsiliasi manual diperlukan.");
+  if (!matches.length) return { sheet: sheet, headers: headers, rowNumber: 0, row: null };
+  return { sheet: sheet, headers: headers, rowNumber: matches[0], row: values[matches[0] - 1] };
+}
+
+function procurementImportLedgerField_(record, header) {
+  if (!record || !record.row) return "";
+  const index = findHeaderIndex_(record.headers, [header]);
+  return index >= 0 ? record.row[index] : "";
+}
+
+function upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, patch) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  const headers = record.headers;
+  const row = record.row ? record.row.slice() : new Array(headers.length).fill("");
+  const values = Object.assign({
+    "Mutation Key": procurementImportMutationCacheKey_(actorEmail, mutationId),
+    "Actor Email": String(actorEmail || "").trim().toLowerCase(),
+    "Client Mutation ID": String(mutationId || "").trim(),
+    "Payload Fingerprint": String(payloadFingerprint || ""),
+    "Updated At": new Date()
+  }, patch || {});
+  if (!record.row) values["Created At"] = values["Created At"] || new Date();
+  Object.keys(values).forEach(function (header) {
+    const index = findHeaderIndex_(headers, [header]);
+    if (index >= 0) row[index] = values[header];
+  });
+  if (record.rowNumber) {
+    record.sheet.getRange(record.rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    return record.rowNumber;
+  }
+  record.sheet.appendRow(sanitizeSpreadsheetRow_(row));
+  return record.sheet.getLastRow();
+}
+
+function beginProcurementImportMutation_(actorEmail, mutationId, payloadFingerprint, baseRevision) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  if (record.row) {
+    const stored = {
+      payloadFingerprint: String(procurementImportLedgerField_(record, "Payload Fingerprint") || ""),
+      status: String(procurementImportLedgerField_(record, "Status") || "").trim().toUpperCase()
+    };
+    if (stored.payloadFingerprint !== payloadFingerprint) {
+      throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
     }
-    return stored;
-  } catch (error) {
-    if (/ClientMutationId/.test(String(error && error.message || ""))) throw error;
-    return null;
+    if (stored.status === "COMMITTED") {
+      return { replayed: true, result: JSON.parse(String(procurementImportLedgerField_(record, "Result JSON") || "{}")) };
+    }
   }
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "PROCESSING", "Base Revision": Number(baseRevision),
+    "Target Revision": "", "Prepared Keys JSON": "", "Result JSON": "", "Error Message": ""
+  });
+  return { replayed: false };
+}
+
+function markPreparedProcurementImport_(actorEmail, mutationId, payloadFingerprint, baseRevision, targetRevision, preparedKeys, plannedResult) {
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "PREPARED", "Base Revision": Number(baseRevision), "Target Revision": Number(targetRevision),
+    "Prepared Keys JSON": JSON.stringify(preparedKeys || []), "Result JSON": JSON.stringify(plannedResult || {}),
+    "Error Message": ""
+  });
 }
 
 function rememberProcurementImportReceipt_(actorEmail, mutationId, result, payloadFingerprint) {
-  const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
-  if (!key) return;
-  try {
-    CacheService.getScriptCache().put(key, JSON.stringify({
-      payloadFingerprint: String(payloadFingerprint || ""),
-      result: result
-    }), 21600);
-  } catch (cacheError) {
-    // Cache is an optimization, not the transaction's source of truth. Import
-    // upserts remain safe to retry because their business key and revision are
-    // checked under ScriptLock.
-    Logger.log("Smart Import receipt cache write failed: " + errorMessage_(cacheError));
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "COMMITTED",
+    "Target Revision": Number(result && result.revision || 0),
+    "Result JSON": JSON.stringify(result || {}),
+    "Error Message": ""
+  });
+}
+
+function reconcilePreparedProcurementImport_(record, actorEmail, mutationId, payloadFingerprint, procurementSheet) {
+  if (!procurementSheet) throw new Error("Smart Import terhenti pada tahap penulisan. Rekonsiliasi diperlukan sebelum retry.");
+  const baseRevision = Number(procurementImportLedgerField_(record, "Base Revision"));
+  const targetRevision = Number(procurementImportLedgerField_(record, "Target Revision"));
+  const preparedKeys = JSON.parse(String(procurementImportLedgerField_(record, "Prepared Keys JSON") || "[]"));
+  const plannedResult = JSON.parse(String(procurementImportLedgerField_(record, "Result JSON") || "{}"));
+  if (!preparedKeys.length || !Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(targetRevision)) {
+    throw new Error("Smart Import Ledger tidak memiliki metadata rekonsiliasi yang lengkap.");
   }
+
+  const values = procurementSheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
+  const assignIndex = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
+  const mutationIndex = findHeaderIndex_(headers, ["Last Import Mutation ID"]);
+  if (prIndex < 0 || assignIndex < 0 || mutationIndex < 0) {
+    throw new Error("Kolom rekonsiliasi Smart Import tidak tersedia pada Procurement.");
+  }
+
+  let markedCount = 0;
+  preparedKeys.forEach(function (expectedKey) {
+    const matches = [];
+    for (let i = 1; i < values.length; i++) {
+      const businessKey = importMatchKey_(values[i][prIndex], values[i][assignIndex]) ||
+        (idIndex >= 0 && String(values[i][idIndex] || "").trim()
+          ? "ID|" + String(values[i][idIndex]).trim()
+          : "");
+      if (businessKey === expectedKey) matches.push(values[i]);
+    }
+    if (matches.length === 1 && String(matches[0][mutationIndex] || "").trim() === mutationId) markedCount++;
+  });
+
+  const currentRevision = getSheetRevision_(procurementSheet.getName());
+  if (markedCount === preparedKeys.length) {
+    if (currentRevision === baseRevision) bumpSheetRevision_(procurementSheet.getName());
+    else if (currentRevision < targetRevision) {
+      throw new Error("Revision Procurement tidak konsisten dengan marker Smart Import. Rekonsiliasi manual diperlukan.");
+    }
+    plannedResult.revision = targetRevision;
+    rememberProcurementImportReceipt_(actorEmail, mutationId, plannedResult, payloadFingerprint);
+    return plannedResult;
+  }
+  if (markedCount === 0 && currentRevision === baseRevision) return null;
+  throw new Error("Smart Import terhenti dengan hasil penulisan yang belum dapat dipastikan. Operasi diblokir agar tidak menggandakan data; diperlukan rekonsiliasi manual.");
+}
+
+function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprint, procurementSheet) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  if (!record.row) return null;
+  const stored = {
+    payloadFingerprint: String(procurementImportLedgerField_(record, "Payload Fingerprint") || ""),
+    status: String(procurementImportLedgerField_(record, "Status") || "").trim().toUpperCase(),
+    resultJson: String(procurementImportLedgerField_(record, "Result JSON") || "")
+  };
+  if (stored.payloadFingerprint !== payloadFingerprint) {
+    throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
+  }
+  if (stored.status === "COMMITTED") return stored.resultJson ? JSON.parse(stored.resultJson) : null;
+  if (stored.status === "FAILED") return null;
+
+  const baseRevision = Number(procurementImportLedgerField_(record, "Base Revision"));
+  const currentRevision = procurementSheet ? getSheetRevision_(procurementSheet.getName()) : baseRevision;
+  if (stored.status === "PREPARED") {
+    return reconcilePreparedProcurementImport_(record, actorEmail, mutationId, payloadFingerprint, procurementSheet);
+  }
+  if (stored.status === "PROCESSING" && currentRevision === baseRevision) return null;
+  if (stored.status === "PROCESSING") {
+    throw new Error("Smart Import dengan ClientMutationId ini terhenti setelah Revision berubah. Rekonsiliasi diperlukan sebelum retry.");
+  }
+  throw new Error("Status Smart Import Ledger tidak dikenali. Rekonsiliasi manual diperlukan.");
 }
 
 /**
@@ -5647,20 +5793,25 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   const mutationId = String(clientMutationId || "").trim();
   if (!mutationId) throw new Error("ClientMutationId wajib diisi untuk Smart Import.");
   const payloadFingerprint = procurementImportPayloadFingerprint_(incomingRows);
-  const previousReceipt = readProcurementImportReceipt_(actor.email, mutationId, payloadFingerprint);
+  const headers = ensureProcurementMetadataColumns_(sheet);
+  const currentRevision = getSheetRevision_(sheet.getName());
+  const previousReceipt = readProcurementImportReceipt_(actor.email, mutationId, payloadFingerprint, sheet);
   if (previousReceipt) {
     previousReceipt.replayed = true;
     return previousReceipt;
   }
 
-  const currentRevision = getSheetRevision_(sheet.getName());
   const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Smart Import Procurement");
   if (revisionConflict) return revisionConflict;
+  const ledgerStart = beginProcurementImportMutation_(actor.email, mutationId, payloadFingerprint, currentRevision);
+  if (ledgerStart.replayed) {
+    ledgerStart.result.replayed = true;
+    return ledgerStart.result;
+  }
 
   const isBuyer = actor.role === "BUYER";
   if (!incomingRows.length) throw new Error("Tidak ada baris Procurement untuk diimpor.");
 
-  const headers = ensureProcurementMetadataColumns_(sheet);
   const lastRow = Math.max(sheet.getLastRow(), 1);
   const lastColumn = headers.length;
   const existingRawRows = lastRow > 1
@@ -5799,6 +5950,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     merged["Created By"] = old["Created By"] || actor.email;
     merged["Updated At"] = now;
     merged["Updated By"] = actor.email;
+    merged["Last Import Mutation ID"] = mutationId;
     applyProcurementDerivedRoundState_(merged);
 
     prepared.push({
@@ -5856,6 +6008,26 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
       addedCount++;
     }
   });
+
+  const plannedResult = {
+    success: true,
+    message: "Smart Import berhasil. Kunci sama diperbarui dan data ganda dilewati.",
+    importedCount: prepared.length,
+    addedCount: addedCount,
+    updatedCount: updatedCount,
+    unchangedCount: unchangedCount,
+    duplicateFileCount: duplicateRows.length,
+    invalidCount: invalidRows.length,
+    totalRowCount: finalRows.length,
+    ownerName: actor.name,
+    ownerEmail: actor.email,
+    revision: currentRevision + 1,
+    formattingWarning: ""
+  };
+  markPreparedProcurementImport_(
+    actor.email, mutationId, payloadFingerprint, currentRevision, currentRevision + 1,
+    prepared.map(function (item) { return item.businessKey; }), plannedResult
+  );
 
   replaceSheetContentsSafely_(sheet, headers, finalRows);
   const revision = bumpSheetRevision_(sheet.getName());

@@ -675,29 +675,62 @@ const fingerprintSame = backendContext.procurementImportPayloadFingerprint_([{ B
 const fingerprintDifferent = backendContext.procurementImportPayloadFingerprint_([{ A: 1, B: 3 }]);
 assert(fingerprintOne === fingerprintSame && fingerprintOne !== fingerprintDifferent,
   'Smart Import payload fingerprint is not deterministic or does not detect changed payloads.');
-const receiptCache = {};
-backendContext.CacheService = {
-  getScriptCache() {
+const ledgerRows = [];
+const ledgerSheetMock = {
+  getLastRow() { return ledgerRows.length; },
+  getLastColumn() { return ledgerRows[0] ? ledgerRows[0].length : 0; },
+  setFrozenRows() {},
+  hideSheet() {},
+  getDataRange() {
     return {
-      get(key) { return receiptCache[key] || null; },
-      put(key, value) { receiptCache[key] = value; }
+      getValues() { return ledgerRows.map(row => row.slice()); },
+      getDisplayValues() { return ledgerRows.map(row => row.map(value => String(value ?? ''))); }
     };
-  }
+  },
+  getRange(row, column, rowCount = 1, columnCount = 1) {
+    return {
+      getValues() { return Array.from({length:rowCount},(_,r)=>(ledgerRows[row-1+r]||[]).slice(column-1,column-1+columnCount)); },
+      getDisplayValues() { return Array.from({length:rowCount},(_,r)=>(ledgerRows[row-1+r]||[]).slice(column-1,column-1+columnCount).map(value=>String(value??''))); },
+      setValue(value) { if(!ledgerRows[row-1]) ledgerRows[row-1]=[]; ledgerRows[row-1][column-1]=value; },
+      setValues(rows) {
+        rows.forEach((values,r)=>{
+          if(!ledgerRows[row-1+r]) ledgerRows[row-1+r]=[];
+          values.forEach((value,c)=>{ledgerRows[row-1+r][column-1+c]=value;});
+        });
+      }
+    };
+  },
+  appendRow(row) { ledgerRows.push(row.slice()); }
 };
+const ledgerSpreadsheetMock = {
+  getSheetByName(name) { return name === 'Procurement Import Ledger' && ledgerRows.length ? ledgerSheetMock : null; },
+  insertSheet() { return ledgerSheetMock; }
+};
+const originalGetSpreadsheetForLedger = backendContext.getSpreadsheet_;
+backendContext.getSpreadsheet_ = () => ledgerSpreadsheetMock;
 backendContext.rememberProcurementImportReceipt_(
-  buyerA.email, 'mutation-001', { success: true, importedCount: 1 }, fingerprintOne
+  buyerA.email, 'mutation-001', { success: true, importedCount: 1, revision: 7 }, fingerprintOne
 );
 const replayReceipt = backendContext.readProcurementImportReceipt_(
   buyerA.email, 'mutation-001', fingerprintOne
 );
-assert(replayReceipt && replayReceipt.importedCount === 1,
-  'Smart Import did not return the original receipt for an identical retry.');
+assert(replayReceipt && replayReceipt.importedCount === 1 && ledgerRows.length === 2 &&
+       ledgerRows[1][ledgerRows[0].indexOf('Status')] === 'COMMITTED',
+  'Smart Import did not persist and replay its receipt from the durable ledger.');
 expectDenied(
   () => backendContext.readProcurementImportReceipt_(
     buyerA.email, 'mutation-001', fingerprintDifferent
   ),
   'Smart Import accepted reuse of a ClientMutationId with a different payload.'
 );
+backendContext.beginProcurementImportMutation_(buyerA.email, 'mutation-pending', fingerprintOne, 0);
+const pendingReceipt = backendContext.readProcurementImportReceipt_(
+  buyerA.email, 'mutation-pending', fingerprintOne,
+  { getName() { return 'Admin'; } }
+);
+assert(pendingReceipt === null,
+  'Smart Import did not allow a safe retry when a PROCESSING ledger entry has no committed Revision.');
+backendContext.getSpreadsheet_ = originalGetSpreadsheetForLedger;
 
 backendContext.ensureUniqueProcurementPR_ = originalEnsureUniqueProcurementPR;
 const uniqueCheckSheet = {

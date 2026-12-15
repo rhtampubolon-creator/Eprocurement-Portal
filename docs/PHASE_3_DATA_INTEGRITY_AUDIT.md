@@ -89,3 +89,18 @@ Implemented on `feature/phase-1-security`:
 Automated regression coverage was extended for migration, ADD/EDIT/DELETE version rules, row writes, and frontend expectedVersion payloads.
 
 **Validation note:** GitHub Actions must complete against the new commit before this sub-phase can be marked PASS. Live Apps Script / Google Sheets validation remains deferred until an isolated staging environment is available.
+
+
+## 8. Phase 3B.2 — Durable Smart Import Idempotency Ledger
+
+Implemented on `feature/phase-1-security`:
+
+- Smart Import receipts are persisted in a dedicated `Procurement Import Ledger` sheet inside the Core spreadsheet; ScriptCache is no longer the source of truth.
+- Each ledger record is scoped to the authenticated actor and ClientMutationId and binds the key to a deterministic payload fingerprint.
+- The ledger records PROCESSING, PREPARED, and COMMITTED states, including base/target Revision, prepared business keys, and result JSON.
+- Each Procurement row changed by Smart Import records the server-generated Last Import Mutation ID marker.
+- If the client retries after a completed write but before the receipt is finalized, the backend verifies all prepared business keys against mutation markers and safely reconstructs the committed receipt.
+- If no rows were committed and the Revision is unchanged, the same mutation can be retried. Partial or ambiguous writes fail closed and require reconciliation instead of risking duplicate updates.
+- Successful retries return the original durable result with `replayed: true`.
+
+Regression coverage now checks durable receipt persistence, replay, payload-fingerprint mismatch rejection, and safe handling of a PROCESSING ledger entry. CI results are required before this sub-phase is considered complete. Live staging remains deferred.
