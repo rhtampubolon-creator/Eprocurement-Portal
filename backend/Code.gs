@@ -1098,7 +1098,6 @@ function listAgreementUsers_(){
 function agreementRowValues_(data){
   return AGREEMENT_TRACKER_HEADERS.map(h=>h==="% Complete"?Math.max(0,Math.min(100,Number(data[h])||0)):sanitizeSpreadsheetCell_(String(data[h]??"")));
 }
-function addAgreementTracker_(data){
 function assertUniqueAgreementWorkOrder_(values, workOrder, excludedRowNumber) {
   const key = String(workOrder == null ? "" : workOrder).trim().toLowerCase();
   if (!key) return [];
@@ -1114,6 +1113,9 @@ function assertUniqueAgreementWorkOrder_(values, workOrder, excludedRowNumber) {
   }
   return matches;
 }
+
+function addAgreementTracker_(data){
+
 
 
   const sheet=ensureAgreementTrackerSheet_(); const work=String(data["Work Order"]||"").trim();
@@ -2718,7 +2720,6 @@ function buildIncomingHeaders_(sheet, rows) {
    COMPANY
 ========================================================= */
 
-function addCompanyRow_(sheet, rowData) {
 function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
   const key = String(noCompany == null ? "" : noCompany).trim().toLowerCase();
   if (!key) throw new Error("No Company wajib diisi.");
@@ -2739,6 +2740,9 @@ function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
   }
   return true;
 }
+
+function addCompanyRow_(sheet, rowData) {
+
 
 
   const headers = getHeadersOrThrow_(sheet);
