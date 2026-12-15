@@ -723,13 +723,21 @@ expectDenied(
   ),
   'Smart Import accepted reuse of a ClientMutationId with a different payload.'
 );
+const originalRevisionForLedger = backendContext.getSheetRevision_;
+backendContext.getSheetRevision_ = () => 0;
 backendContext.beginProcurementImportMutation_(buyerA.email, 'mutation-pending', fingerprintOne, 0);
+const pendingIdIndex = ledgerRows[0].indexOf('Client Mutation ID');
+const pendingStatusIndex = ledgerRows[0].indexOf('Status');
+const pendingRow = ledgerRows.find(row => row[pendingIdIndex] === 'mutation-pending');
+assert(pendingRow && pendingRow[pendingStatusIndex] === 'PROCESSING',
+  'Smart Import did not persist its in-flight PROCESSING ledger state.');
 const pendingReceipt = backendContext.readProcurementImportReceipt_(
   buyerA.email, 'mutation-pending', fingerprintOne,
   { getName() { return 'Admin'; } }
 );
-assert(pendingReceipt === null,
+assert(pendingReceipt == null,
   'Smart Import did not allow a safe retry when a PROCESSING ledger entry has no committed Revision.');
+backendContext.getSheetRevision_ = originalRevisionForLedger;
 backendContext.getSpreadsheet_ = originalGetSpreadsheetForLedger;
 
 backendContext.ensureUniqueProcurementPR_ = originalEnsureUniqueProcurementPR;
