@@ -2644,10 +2644,17 @@ function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel
   const requestedSheetName = String(sheetName || expectedSheetName).trim();
   if (requestedSheetName !== expectedSheetName) throw new Error("Aksi " + entityLabel + " hanya boleh memproses sheet '" + expectedSheetName + "'.");
   sheetName = expectedSheetName;
-  const companySheet = entityLabel === "Company" ? getCompanySheetOrThrow_(sheetName) : null;
-  if (companySheet) ensureCompanyVersionColumn_(companySheet);
   const conflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
   if (conflict) return conflict;
+
+  const companySheet = entityLabel === "Company" ? getCompanySheetOrThrow_(sheetName) : null;
+  if (companySheet) {
+    ensureCompanyVersionColumn_(companySheet);
+    // A legacy schema migration advances Revision. Re-check after migration
+    // so a request based on the pre-migration snapshot cannot proceed.
+    const migrationConflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
+    if (migrationConflict) return migrationConflict;
+  }
   const safeRows = companySheet ? prepareCompanyReplacementRows_(companySheet, rows) : rows;
   return saveRowsToSheet_(sheetName, safeRows);
 }
