@@ -2842,6 +2842,7 @@ function editCompanyRow_(sheet, rowData, originalNoCompany) {
 }
 
 function deleteCompanyRow_(sheet, originalNoCompany) {
+  assertUniqueCompanyNo_(sheet, originalNoCompany, 0);
   const result = deleteRowByKey_(
     sheet,
     ["No Company", "Company No", "Vendor No"],
