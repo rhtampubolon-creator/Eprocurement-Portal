@@ -742,6 +742,40 @@ const pendingReceipt = backendContext.readProcurementImportReceipt_(
 );
 assert(pendingReceipt == null,
   'Smart Import did not allow a safe retry when a PROCESSING ledger entry has no committed Revision.');
+const preparedFingerprintA = backendContext.procurementImportPreparedKeysFingerprint_(['KEY-B', 'KEY-A']);
+const preparedFingerprintB = backendContext.procurementImportPreparedKeysFingerprint_(['KEY-A', 'KEY-B']);
+assert(preparedFingerprintA === preparedFingerprintB,
+  'Prepared Smart Import key fingerprint is not order-independent.');
+
+const originalRevisionForReconcile = backendContext.getSheetRevision_;
+backendContext.getSheetRevision_ = () => 6;
+const reconcileMutationId = 'mutation-reconcile';
+const reconcileKey = backendContext.importMatchKey_('PR-REC-001', '2026-01-15');
+backendContext.beginProcurementImportMutation_(buyerA.email, reconcileMutationId, fingerprintOne, 5);
+backendContext.markPreparedProcurementImport_(
+  buyerA.email, reconcileMutationId, fingerprintOne, 5, 6, [reconcileKey],
+  { success: true, importedCount: 1, addedCount: 1, updatedCount: 0, revision: 6 }
+);
+const reconcileSheetMock = {
+  getName() { return 'Admin'; },
+  getDataRange() {
+    return { getDisplayValues() {
+      return [
+        ['No PR', 'Assign PR Date', 'Procurement ID', 'Last Import Mutation ID'],
+        ['PR-REC-001', '2026-01-15', 'PROC-REC-001', reconcileMutationId]
+      ];
+    } };
+  }
+};
+const reconciledReceipt = backendContext.readProcurementImportReceipt_(
+  buyerA.email, reconcileMutationId, fingerprintOne, reconcileSheetMock
+);
+const reconcileRow = ledgerRows.find(row => row[ledgerRows[0].indexOf('Client Mutation ID')] === reconcileMutationId);
+assert(reconciledReceipt && reconciledReceipt.revision === 6 && reconcileRow &&
+       reconcileRow[ledgerRows[0].indexOf('Status')] === 'COMMITTED',
+  'Smart Import did not reconcile a prepared write from its durable row markers.');
+
+backendContext.getSheetRevision_ = originalRevisionForReconcile;
 backendContext.getSheetRevision_ = originalRevisionForLedger;
 backendContext.getSpreadsheet_ = originalGetSpreadsheetForLedger;
 
