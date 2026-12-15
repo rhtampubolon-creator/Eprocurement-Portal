@@ -318,6 +318,67 @@ assert(companyWritten && companyWritten[0] === 'C-001',
 assert(companyWritten[1] === 'Vendor A Updated',
   'Vendor could not edit a permitted non-identity Company field.');
 backendContext.getCurrentUserProfile_ = () => buyerA;
+
+const companyIntegritySheet = {
+  getDataRange() { return { getDisplayValues() { return [
+    ['No Company', 'Company Name'],
+    ['C-001', 'Vendor A'],
+    ['C-002', 'Vendor B']
+  ]; } }; }
+};
+assert(backendContext.assertUniqueCompanyNo_(companyIntegritySheet, 'C-003', 0) === true,
+  'Company integrity guard rejected a unique company number.');
+expectDenied(
+  () => backendContext.assertUniqueCompanyNo_(companyIntegritySheet, 'c-001', 0),
+  'Company ADD accepted a duplicate No Company (case-insensitive).'
+);
+expectDenied(
+  () => backendContext.assertUniqueCompanyNo_(companyIntegritySheet, '', 0),
+  'Company ADD accepted an empty No Company business key.'
+);
+expectDenied(
+  () => backendContext.assertUniqueCompanyNo_(companyIntegritySheet, 'C-002', 1),
+  'Company EDIT allowed a duplicate No Company on another row.'
+);
+assert(
+  backendContext.assertUniqueCompanyNo_(companyIntegritySheet, 'C-001', 2) === true,
+  'Company EDIT could not retain its existing unique identity.'
+);
+
+const agreementRows = [
+  ['Work Order', 'Description'],
+  ['WO-001', 'Project A'],
+  ['WO-002', 'Project B']
+];
+assert(
+  JSON.stringify(backendContext.assertUniqueAgreementWorkOrder_(agreementRows, 'wo-001', 2)) === '[2]',
+  'Agreement Tracker failed to resolve one unique Work Order.'
+);
+assert(
+  JSON.stringify(backendContext.assertUniqueAgreementWorkOrder_(agreementRows, 'WO-003', 0)) === '[]',
+  'Agreement Tracker incorrectly found a missing Work Order.'
+);
+expectDenied(
+  () => backendContext.assertUniqueAgreementWorkOrder_([
+    ['Work Order', 'Description'],
+    ['WO-DUP', 'Project A'],
+    ['wo-dup', 'Project B']
+  ], 'WO-DUP', 0),
+  'Agreement Tracker did not fail closed when a Work Order was duplicated.'
+);
+assert(backendContext.actionNeedsScriptLock_('EDIT', {}) === true &&
+       backendContext.actionNeedsScriptLock_('BATCH_IMPORT_PROCUREMENT_BY_BUYER', {}) === true &&
+       backendContext.actionNeedsScriptLock_('SAVE_WORKSPACE', {}) === true &&
+       backendContext.actionNeedsScriptLock_('LOOKUP_ITEM_NUMBER', {}) === false,
+  'Mutation lock policy does not serialize writes while allowing the read-only item lookup.');
+assert(backendContext.expectedVersionConflict_(null, 3, 'test').missingVersion === true,
+  'Missing record Version was not rejected.');
+assert(backendContext.expectedVersionConflict_(2, 3, 'test').conflict === true,
+  'Stale record Version was not rejected.');
+assert(backendContext.expectedVersionConflict_(3, 3, 'test') === null,
+  'Matching record Version was incorrectly rejected.');
+assert(backendContext.expectedRevisionConflict_('Admin', null, 'test').missingRevision === true,
+  'Missing sheet Revision was not rejected.');
 assert(
   /if \(isBuyer && existingEntry\) \{[\s\S]{0,700}oldOwnershipEmail !== actor\.email/.test(backendSource),
   'Buyer Smart Import does not reject updates to another owner.'
