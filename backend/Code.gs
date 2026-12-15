@@ -2907,7 +2907,6 @@ function editCompanyRow_(sheet, rowData, originalNoCompany, expectedVersion) {
 
 function deleteCompanyRow_(sheet, originalNoCompany, expectedVersion) {
   ensureCompanyVersionColumn_(sheet);
-  assertUniqueCompanyNo_(sheet, originalNoCompany, 0);
   const values = sheet.getDataRange().getDisplayValues();
   const headers = values[0].map(function (value) { return String(value || "").trim(); });
   const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
@@ -2917,7 +2916,10 @@ function deleteCompanyRow_(sheet, originalNoCompany, expectedVersion) {
   for (let i = 1; i < values.length; i++) if (String(values[i][keyColumn] || "").trim() === key) matches.push(i + 1);
   if (matches.length > 1) throw new Error("No Company '" + key + "' tidak unik. Delete dibatalkan.");
   if (!matches.length) return { success: false, message: "No Company '" + key + "' tidak ditemukan." };
-  const rowNumber = matches[0], currentVersion = Number(values[rowNumber - 1][versionColumn] || 0);
+
+  const rowNumber = matches[0];
+  assertUniqueCompanyNo_(sheet, originalNoCompany, rowNumber);
+  const currentVersion = Number(values[rowNumber - 1][versionColumn] || 0);
   const conflict = expectedVersionConflict_(expectedVersion, currentVersion, "Company", "", "");
   if (conflict) return conflict;
   sheet.deleteRow(rowNumber);
