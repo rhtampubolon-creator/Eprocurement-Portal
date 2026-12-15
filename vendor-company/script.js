@@ -257,6 +257,7 @@ function loadCompanyCache() {
     };
 
     let lastGoogleSheetMtime = 0;
+    let COMPANY_SHEET_REVISION = null;
 
     let companyData = [];
 
@@ -457,6 +458,7 @@ function loadCompanyCache() {
       if (!canManageCompany()) return;
       if (savingRows.has(index)) return;
       savingRows.add(index);
+      const originalSnapshot = originalRows[index] ? structuredClone(originalRows[index]) : null;
       try {
         const tr = document.querySelector(
             `#tableBody tr[data-index="${index}"]`
@@ -509,11 +511,21 @@ function loadCompanyCache() {
           editingRows.delete(index);
           updateActionColumn();
           filterTable();
-          await saveToGoogleSheet(
+          const saveResult = await saveToGoogleSheet(
               rowToSave,
               isNewRow ? "ADD_COMPANY" : "EDIT_COMPANY",
               originalNoCompany
           );
+          if (saveResult === false) {
+              if (originalSnapshot) companyData[index] = originalSnapshot;
+              else if (isNewRow) companyData.splice(index, 1);
+              saveCompanyCache();
+              renderTable();
+              return;
+          }
+          if (saveResult?.conflict) return;
+          if (saveResult?.version != null) companyData[index].version = Number(saveResult.version);
+          saveCompanyCache();
          
     } finally {
        savingRows.delete(index);
@@ -540,11 +552,12 @@ function loadCompanyCache() {
         alert("Kosongkan Search terlebih dahulu sebelum hapus data, supaya baris yang dihapus tidak salah.");
         return;
       }
-      if(!confirm("Hapus baris ini?")) return;
+      const row = companyData[i];
+      if (!row || !confirm("Hapus baris ini?")) return;
+      const saveResult = await saveToGoogleSheet(row, "DELETE_COMPANY", row.noCompany);
+      if (!saveResult || saveResult.conflict) return;
       companyData.splice(i,1);
       saveCompanyCache();
-      await saveToGoogleSheet();
-    
       filterTable();
     }
 
@@ -1049,7 +1062,9 @@ function loadCompanyCache() {
           return;
         }
         lastGoogleSheetMtime = data.mtimeMs;
+        COMPANY_SHEET_REVISION = Number.isSafeInteger(Number(data.revision)) ? Number(data.revision) : null;
         companyData = (data.rows || []).map(r => applyDerivedCoreBusinessFields({
+          version: Number(r["Version"] || r.version || 0),
           noCompany: r["No Company"] || "",
           companyName: r["Company Name"] || "",
           email: r["Email"] || "",
@@ -1114,120 +1129,64 @@ function loadCompanyCache() {
 
     async function saveToGoogleSheet(row = null, action = null, originalNoCompany = "") {
       if (!canManageCompany()) return false;
-      console.log("ROW DIKIRIM:", row, "ACTION:", action);
       try {
-        console.log("POSTING TO:", GAS_URL);
-        console.log("Jumlah data:", companyData.length);
-
         let payload;
-
-        if (row && action) {
-
-            // Pastikan Company Status dan deskripsi selalu konsisten dengan
-            // Core Business sebelum dikirim ke Google Sheet.
-            applyDerivedCoreBusinessFields(row);
-
-            // Simpan 1 baris saja (tambah/edit), tanpa menimpa baris lain di sheet
-            payload = {
-                sheet: SHEET_NAME,
-                action: action,
-                originalNoCompany: originalNoCompany || "",
-                row: {
-                    "No Company": row.noCompany || "",
-                    "Company Name": row.companyName || "",
-                    "Email": row.email || "",
-                    "Customer Contact": row.customercontact || "",
-                    "Company Phone": normalizePhoneText(row.companyphone),
-                    "Address Company": row.address || "",
-                    "Status Register": row.status || "",
-                    "Company Status": row.companystatus || "",
-                    "Core Business": row.corebusiness || "",
-                    "Description Core Business": row.corebusinessdesc || "",
-                    "Sole Agent": row.soleagent || "",
-                    "Principal Brand": row.principalbrand || ""
-                }
-            };
-
+        if (action === "DELETE_COMPANY" && row) {
+          payload = { sheet: SHEET_NAME, action: action, originalNoCompany: originalNoCompany || row.noCompany || "", expectedVersion: Number(row.version) };
+        } else if (row && action) {
+          applyDerivedCoreBusinessFields(row);
+          payload = {
+            sheet: SHEET_NAME, action: action, originalNoCompany: originalNoCompany || "",
+            expectedVersion: action === "EDIT_COMPANY" ? Number(row.version) : undefined,
+            row: {
+              "No Company": row.noCompany || "", "Company Name": row.companyName || "",
+              "Email": row.email || "", "Customer Contact": row.customercontact || "",
+              "Company Phone": normalizePhoneText(row.companyphone), "Address Company": row.address || "",
+              "Status Register": row.status || "", "Company Status": row.companystatus || "",
+              "Core Business": row.corebusiness || "", "Description Core Business": row.corebusinessdesc || "",
+              "Sole Agent": row.soleagent || "", "Principal Brand": row.principalbrand || ""
+            }
+          };
         } else {
-
-            companyData.forEach(applyDerivedCoreBusinessFields);
-
-            payload = {
-                sheet: SHEET_NAME,
-                rows: companyData.map(r => ({
-                    "No Company": r.noCompany || "",
-                    "Company Name": r.companyName || "",
-                    "Email": r.email || "",
-                    "Customer Contact": r.customercontact || "",
-                    "Company Phone": normalizePhoneText(r.companyphone),
-                    "Address Company": r.address || "",
-                    "Status Register": r.status || "",
-                    "Company Status": r.companystatus || "",
-                    "Core Business": r.corebusiness || "",
-                    "Description Core Business": r.corebusinessdesc || "",
-                    "Sole Agent": r.soleagent || "",
-                    "Principal Brand": r.principalbrand || ""
-                }))
-            };
-
+          companyData.forEach(applyDerivedCoreBusinessFields);
+          if (!Number.isSafeInteger(COMPANY_SHEET_REVISION) || COMPANY_SHEET_REVISION < 0) throw new Error("Revision Company belum tersedia. Muat ulang data sebelum menyimpan.");
+          payload = {
+            sheet: SHEET_NAME, expectedRevision: COMPANY_SHEET_REVISION,
+            rows: companyData.map(r => ({
+              "No Company": r.noCompany || "", "Company Name": r.companyName || "", "Email": r.email || "",
+              "Customer Contact": r.customercontact || "", "Company Phone": normalizePhoneText(r.companyphone),
+              "Address Company": r.address || "", "Status Register": r.status || "", "Company Status": r.companystatus || "",
+              "Core Business": r.corebusiness || "", "Description Core Business": r.corebusinessdesc || "",
+              "Sole Agent": r.soleagent || "", "Principal Brand": r.principalbrand || "", "Version": Number(r.version) || 1
+            }))
+          };
         }
-
         saveCompanyCache();
-
         const res = await fetch(GAS_URL, {
-            method: "POST",
-            body: JSON.stringify(payload)
+          method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload)
         });
-
-        // PENTING: baca sebagai teks dulu. Kalau deployment Apps Script
-        // di GAS_URL belum di-update ke versi kode terbaru (lupa "New
-        // deployment" / "Manage deployments" setelah edit code.gs),
-        // atau URL exec salah, atau butuh re-authorize, server akan
-        // membalas halaman HTML (login/error Google), BUKAN JSON.
-        // res.json() akan gagal dengan pesan generik yang membingungkan
-        // ("Unexpected token < in JSON") — itu justru sinyal kuat bahwa
-        // masalahnya ada di sisi deployment Apps Script, bukan di kode ini.
         const rawText = await res.text();
         let result;
-        try {
-          result = JSON.parse(rawText);
-        } catch (parseErr) {
-          console.error(
-            "❌ Respons POST bukan JSON. Kemungkinan besar:\n" +
-            "1) Apps Script belum di-deploy ulang versi terbarunya, atau\n" +
-            "2) GAS_URL tidak lagi valid / berbeda deployment, atau\n" +
-            "3) Perlu otorisasi ulang script.\n" +
-            "Isi respons mentah:",
-            rawText.slice(0, 500)
-          );
+        try { result = JSON.parse(rawText); }
+        catch (parseErr) {
           setSyncStatus(false, "Save gagal: respons server bukan JSON (cek deployment Apps Script)");
-          alert(
-            "Gagal menyimpan ke Google Sheet.\n\n" +
-            "Server tidak membalas JSON — kemungkinan besar deployment " +
-            "Apps Script (code.gs) belum di-update ke versi terbaru, " +
-            "atau GAS_URL sudah tidak sesuai.\n\n" +
-            "Cek: Apps Script Editor > Deploy > Manage deployments > " +
-            "pastikan versi aktif memuat handler ADD_COMPANY/EDIT_COMPANY."
-          );
+          alert("Gagal menyimpan ke Google Sheet. Server tidak membalas JSON. Periksa deployment Apps Script dan GAS_URL.");
           return false;
         }
-
-        console.log(result);
-
         if (!result.success) {
-            setSyncStatus(false, result.message);
-            throw new Error(result.message);
+          setSyncStatus(false, result.message || "Penyimpanan Company ditolak server.");
+          if (result.conflict) {
+            await loadFromGoogleSheet(true);
+            return { conflict: true, message: result.message || "Data Company sudah berubah." };
+          }
+          throw new Error(result.message || "Gagal menyimpan Company.");
         }
-
+        if (result.revision != null) COMPANY_SHEET_REVISION = Number(result.revision);
         setSyncStatus(true);
-        return true;
+        return result;
       } catch(err) {
-        console.error(err);
-        setSyncStatus(false, err.message);
-        alert(
-          "Gagal menyimpan ke Google Sheet\n\n" +
-          err.message
-        );
+        console.error(err); setSyncStatus(false, err.message);
+        alert("Gagal menyimpan ke Google Sheet\n\n" + err.message);
         return false;
       }
     }

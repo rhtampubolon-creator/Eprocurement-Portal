@@ -71,3 +71,21 @@ The backend hardening regression covers expected Version/Revision behavior, stal
 - Pull Request #59 remains Draft.
 - Production `main`, production Google Sheets, and the deployed Apps Script Web App were not changed.
 - Do not treat code-based CI as a substitute for staging acceptance testing.
+
+
+## 7. Phase 3B.1 — Company & Vendor Requests Version Control
+
+Implemented on `feature/phase-1-security`:
+
+- Company records receive a server-managed `Version` column. Legacy populated rows are initialized to Version 1, and the Company sheet Revision advances when this migration changes the sheet.
+- Company EDIT and DELETE require the caller's expected row Version. Missing or stale versions return a conflict without changing the target row.
+- Company ADD initializes Version 1. Successful EDIT increments Version and writes the complete row in one `setValues` operation.
+- Company full-sheet replacement retains existing row identity versions, increments versions for retained records, initializes new records to Version 1, and rejects ambiguous or duplicate No Company keys.
+- Vendor Requests receives the same Version migration. CREATE initializes Version 1; administrative UPDATE requires expectedVersion, rejects duplicate Request IDs, writes the updated row in one range operation, and increments Version and sheet Revision.
+- Buyer notification-read updates increment the affected Vendor Request Version and the Vendor Requests sheet Revision.
+- Vendor activation creates Company records with Version 1 and advances Company Revision.
+- Company and Vendor Requests frontends now send expectedVersion and refresh after concurrency conflicts.
+
+Automated regression coverage was extended for migration, ADD/EDIT/DELETE version rules, row writes, and frontend expectedVersion payloads.
+
+**Validation note:** GitHub Actions must complete against the new commit before this sub-phase can be marked PASS. Live Apps Script / Google Sheets validation remains deferred until an isolated staging environment is available.

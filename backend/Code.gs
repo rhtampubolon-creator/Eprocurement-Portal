@@ -261,7 +261,7 @@ const VENDOR_REQUEST_HEADERS = [
   "Request ID", "Company Name", "PIC Name", "Vendor Email", "Vendor Contact",
   "Category", "Reason", "Priority", "Status", "Buyer Email", "Buyer Name",
   "Created At", "Updated At", "Assigned Admin", "Admin Note", "Buyer Note",
-  "Processed By", "Notification Read At"
+  "Processed By", "Notification Read At", "Version"
 ];
 
 function ensureVendorRequestsSheet_() {
@@ -271,7 +271,39 @@ function ensureVendorRequestsSheet_() {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, VENDOR_REQUEST_HEADERS.length).setValues([VENDOR_REQUEST_HEADERS]);
     sheet.setFrozenRows(1);
+    return sheet;
   }
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  const map = userHeaderMap_(headers);
+  let changed = false;
+  if (map.version == null || map.version < 0) {
+    headers.push("Version");
+    sheet.getRange(1, headers.length).setValue("Version");
+    changed = true;
+  }
+  const refreshed = userHeaderMap_(headers), lastRow = sheet.getLastRow();
+  if (lastRow >= 2 && refreshed.requestid >= 0 && refreshed.version >= 0) {
+    const count = lastRow - 1;
+    const ids = sheet.getRange(2, refreshed.requestid + 1, count, 1).getDisplayValues();
+    const range = sheet.getRange(2, refreshed.version + 1, count, 1);
+    const versions = range.getValues();
+    let updated = false;
+    for (let i = 0; i < count; i++) {
+      const exists = String(ids[i][0] || "").trim() !== "";
+      const current = Number(versions[i][0]);
+      if (exists && (!Number.isSafeInteger(current) || current < 1)) {
+        versions[i][0] = 1;
+        updated = true;
+      } else if (!exists) versions[i][0] = "";
+    }
+    if (updated) {
+      range.setValues(versions);
+      try { range.setNumberFormat("0"); } catch (ignore) {}
+      changed = true;
+    }
+  }
+  if (changed) bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
   return sheet;
 }
 
@@ -293,7 +325,8 @@ function vendorRequestObject_(headers, row) {
     reason:value("reason"), priority:value("priority"), status:value("status"), buyerEmail:value("buyeremail"),
     buyerName:value("buyername"), createdAt:value("createdat"), updatedAt:value("updatedat"),
     assignedAdmin:value("assignedadmin"), adminNote:value("adminnote"), buyerNote:value("buyernote"),
-    processedBy:value("processedby"), notificationReadAt:value("notificationreadat")
+    processedBy:value("processedby"), notificationReadAt:value("notificationreadat"),
+    version:Number(value("version")) || 0
   };
 }
 
@@ -314,9 +347,10 @@ function createVendorRequest_(body) {
     set("requestid","VR-"+Utilities.getUuid()); set("companyname",companyName); set("picname",picName);
     set("vendoremail",vendorEmail); set("vendorcontact",vendorContact); set("category",String(body.category||"").trim());
     set("reason",String(body.reason||"").trim()); set("priority",String(body.priority||"NORMAL").trim().toUpperCase());
-    set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date());
+    set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date()); set("version",1);
     sheet.appendRow(sanitizeSpreadsheetRow_(row));
-    return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid]};
+    const revision = bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid],version:1,revision:revision};
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
@@ -325,7 +359,7 @@ function createVendorRequest_(body) {
 function listVendorRequests_() {
   const profile=requireVendorRequestUser_(["BUYER","PROCUREMENT_ADMIN","SUPER_ADMIN","USER"]), role=normalizeRole_(profile.role);
   const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues();
-  if(values.length<2) return {success:true,requests:[],unreadCount:0};
+  if(values.length<2) return {success:true,requests:[],unreadCount:0,revision:getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME)};
   const requests=[];
   for(let r=1;r<values.length;r++) {
     const item=vendorRequestObject_(values[0],values[r]);
@@ -333,7 +367,7 @@ function listVendorRequests_() {
     requests.push(item);
   }
   const unreadCount=role==="BUYER" ? requests.filter(function(item){return item.updatedAt && !item.notificationReadAt && item.status!=="PENDING REVIEW";}).length : requests.filter(function(item){return item.status==="PENDING REVIEW";}).length;
-  return {success:true,requests:requests.reverse(),unreadCount:unreadCount};
+  return {success:true,requests:requests.reverse(),unreadCount:unreadCount,revision:getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME)};
 }
 
 function updateVendorRequest_(body) {
@@ -345,33 +379,32 @@ function updateVendorRequest_(body) {
     const status=String(body.status||"").trim().toUpperCase(), requestId=String(body.requestId||"").trim();
     if(!requestId) throw new Error("Request ID wajib diisi.");
     if(allowed.indexOf(status)<0) throw new Error("Status permintaan tidak valid.");
-    const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
-    if(map.requestid<0 || map.status<0) throw new Error("Struktur kolom Vendor Requests tidak lengkap.");
-    let rowNumber=0;
-    for(let r=1;r<values.length;r++) {
-      if(String(values[r][map.requestid]||"").trim()===requestId){rowNumber=r+1;break;}
-    }
-    if(!rowNumber) throw new Error("Permintaan vendor tidak ditemukan.");
+    const sheet=ensureVendorRequestsSheet_();
+    const values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
+    if(map.requestid<0 || map.status<0 || map.version<0) throw new Error("Struktur kolom Vendor Requests tidak lengkap.");
+    const matches=[];
+    for(let i=1;i<values.length;i++) if(String(values[i][map.requestid]||"").trim()===requestId) matches.push(i+1);
+    if(matches.length>1) throw new Error("Request ID duplikat ditemukan. Update dibatalkan.");
+    if(!matches.length) throw new Error("Permintaan vendor tidak ditemukan.");
+    const rowNumber=matches[0], displayRow=values[rowNumber-1], currentVersion=Number(displayRow[map.version]||0);
+    const conflict=expectedVersionConflict_(body.expectedVersion,currentVersion,"Vendor Request",displayRow[map.processedby]||"",displayRow[map.updatedat]||"");
+    if(conflict) return conflict;
+    const currentStatus=String(displayRow[map.status]||"").trim().toUpperCase();
+    if(currentStatus==="ACTIVE" && status!=="ACTIVE") throw new Error("Vendor yang sudah ACTIVE tidak dapat dikembalikan ke tahap permintaan. Kelola statusnya melalui Vendor Management.");
+    if(status==="ACTIVE" && currentStatus!=="APPROVED" && currentStatus!=="ACTIVE") throw new Error("Vendor hanya dapat diaktifkan setelah permintaan berstatus APPROVED.");
+    if(status==="ACTIVE" && currentStatus==="APPROVED") activateVendorFromRequest_(values[0],displayRow);
 
-    const currentStatus=String(values[rowNumber-1][map.status]||"").trim().toUpperCase();
-    if(currentStatus==="ACTIVE" && status!=="ACTIVE") {
-      throw new Error("Vendor yang sudah ACTIVE tidak dapat dikembalikan ke tahap permintaan. Kelola statusnya melalui Vendor Management.");
-    }
-    if(status==="ACTIVE" && currentStatus!=="APPROVED" && currentStatus!=="ACTIVE") {
-      throw new Error("Vendor hanya dapat diaktifkan setelah permintaan berstatus APPROVED.");
-    }
-    if(status==="ACTIVE" && currentStatus==="APPROVED") {
-      activateVendorFromRequest_(values[0], values[rowNumber-1]);
-    }
-
-    const set=function(key,val){if(map[key]>=0) sheet.getRange(rowNumber,map[key]+1).setValue(sanitizeSpreadsheetCell_(val));};
-    set("status",status);
-    set("adminnote",String(body.adminNote||"").trim());
-    set("assignedadmin",String(body.assignedAdmin||admin.email||admin.name).trim());
-    set("processedby",admin.email||admin.name);
-    set("updatedat",new Date());
-    set("notificationreadat","");
-    return {success:true,message:"Status permintaan vendor berhasil diperbarui."};
+    const row=sheet.getRange(rowNumber,1,1,values[0].length).getValues()[0];
+    row[map.status]=sanitizeSpreadsheetCell_(status);
+    row[map.adminnote]=sanitizeSpreadsheetCell_(String(body.adminNote||"").trim());
+    row[map.assignedadmin]=sanitizeSpreadsheetCell_(String(body.assignedAdmin||admin.email||admin.name).trim());
+    row[map.processedby]=sanitizeSpreadsheetCell_(admin.email||admin.name);
+    row[map.updatedat]=new Date();
+    row[map.notificationreadat]="";
+    row[map.version]=currentVersion+1;
+    sheet.getRange(rowNumber,1,1,row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    const revision=bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return {success:true,message:"Status permintaan vendor berhasil diperbarui.",version:currentVersion+1,revision:revision};
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
@@ -381,6 +414,7 @@ function activateVendorFromRequest_(requestHeaders, requestRow) {
   const request=vendorRequestObject_(requestHeaders,requestRow);
   const sheet=getSpreadsheet_(DEFAULT_COMPANY_SHEET_NAME).getSheetByName(DEFAULT_COMPANY_SHEET_NAME);
   if(!sheet) throw new Error("Sheet Company belum tersedia.");
+  ensureCompanyVersionColumn_(sheet);
   const headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0], map=userHeaderMap_(headers);
   const values=sheet.getLastRow()>1?sheet.getRange(2,1,sheet.getLastRow()-1,sheet.getLastColumn()).getDisplayValues():[];
   const companyKey=String(request.companyName||"").trim().toLowerCase(), emailKey=String(request.vendorEmail||"").trim().toLowerCase();
@@ -394,9 +428,10 @@ function activateVendorFromRequest_(requestHeaders, requestRow) {
   }
   const row=new Array(headers.length).fill(""); const set=function(key,val){if(map[key]>=0)row[map[key]]=val;};
   set("companyname",request.companyName); set("email",request.vendorEmail); set("customercontact",request.picName);
-  set("companyphone",request.vendorContact); set("corebusiness",request.category); set("statusregister","REGISTERED"); set("companystatus","ACTIVE");
+  set("companyphone",request.vendorContact); set("corebusiness",request.category); set("statusregister","REGISTERED"); set("companystatus","ACTIVE"); set("version",1);
   sheet.appendRow(sanitizeSpreadsheetRow_(row));
-  return {success:true,created:true};
+  const revision=bumpSheetRevision_(DEFAULT_COMPANY_SHEET_NAME);
+  return {success:true,created:true,version:1,revision:revision};
 }
 
 function markVendorNotificationsRead_() {
@@ -404,20 +439,26 @@ function markVendorNotificationsRead_() {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const sheet = ensureVendorRequestsSheet_();
-    const values = sheet.getDataRange().getDisplayValues();
+    const sheet = ensureVendorRequestsSheet_(), range = sheet.getDataRange();
+    const values = range.getValues(), headers = range.getDisplayValues()[0] || [];
     if (values.length < 2) return { success: true };
-    const map = userHeaderMap_(values[0]);
+    const map = userHeaderMap_(headers);
+    if (map.version < 0 || map.notificationreadat < 0) throw new Error("Struktur Version atau Notification Read At Vendor Requests tidak lengkap.");
     const now = new Date();
-    for (let row = 1; row < values.length; row++) {
-      if (
-        String(values[row][map.buyeremail] || "").trim().toLowerCase() === buyer.email.toLowerCase() &&
-        String(values[row][map.status] || "").trim() !== "PENDING REVIEW"
-      ) {
-        sheet.getRange(row + 1, map.notificationreadat + 1).setValue(now);
+    let changed = false;
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      const owner = String(row[map.buyeremail] || "").trim().toLowerCase();
+      const status = String(row[map.status] || "").trim().toUpperCase();
+      if (owner === buyer.email.toLowerCase() && status !== "PENDING REVIEW" && !row[map.notificationreadat]) {
+        row[map.notificationreadat] = now;
+        row[map.version] = (Number(row[map.version]) || 1) + 1;
+        sheet.getRange(i + 1, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+        changed = true;
       }
     }
-    return { success: true };
+    const revision = changed ? bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME) : getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return { success: true, revision: revision };
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
@@ -1497,14 +1538,16 @@ function doPost(e) {
       return auditedJsonOutput_(effectiveAction, body, profile, editCompanyRow_(
         getCompanySheetOrThrow_(body.sheet),
         body.row || {},
-        body.originalNoCompany
+        body.originalNoCompany,
+        body.expectedVersion
       ));
     }
 
     if (action === "DELETE_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, deleteCompanyRow_(
         getCompanySheetOrThrow_(body.sheet),
-        body.originalNoCompany || body.noCompany
+        body.originalNoCompany || body.noCompany,
+        body.expectedVersion
       ));
     }
 
@@ -2335,6 +2378,8 @@ function loadSheetData_(sheetName, profile) {
     };
   }
 
+  if (sheetName === DEFAULT_COMPANY_SHEET_NAME) ensureCompanyVersionColumn_(sheet);
+
   if (sheetName === DEFAULT_SHEET_NAME && MULTI_USER_FOUNDATION_ENABLED) {
     ensureProcurementMetadataColumns_(sheet);
     ensureProcurementDateMigration_(sheet);
@@ -2566,23 +2611,45 @@ function loadRecentActivity_(requestedLimit) {
    SAVE SEMUA ROW
 ========================================================= */
 
+function prepareCompanyReplacementRows_(sheet, rows) {
+  ensureCompanyVersionColumn_(sheet);
+  const existing = sheet.getDataRange().getDisplayValues();
+  const headers = existing[0].map(function (value) { return String(value || "").trim(); });
+  const keyIndex = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  const versionIndex = findHeaderIndex_(headers, ["Version"]);
+  if (keyIndex < 0 || versionIndex < 0) throw new Error("Kolom No Company atau Version tidak tersedia.");
+  const versions = Object.create(null);
+  for (let i = 1; i < existing.length; i++) {
+    const key = String(existing[i][keyIndex] || "").trim().toLowerCase();
+    if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(versions, key)) throw new Error("Company replacement dibatalkan karena No Company duplikat: " + key);
+    versions[key] = Number(existing[i][versionIndex] || 1);
+  }
+  const seen = Object.create(null);
+  return (Array.isArray(rows) ? rows : []).map(function (source) {
+    const row = Object.assign({}, source || {});
+    const key = String(row["No Company"] || row.noCompany || "").trim().toLowerCase();
+    if (!key) throw new Error("No Company wajib diisi pada seluruh baris Company replacement.");
+    if (seen[key]) throw new Error("Company replacement mengandung No Company duplikat: " + key);
+    seen[key] = true;
+    row.Version = Object.prototype.hasOwnProperty.call(versions, key) ? versions[key] + 1 : 1;
+    return row;
+  });
+}
+
 function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel) {
-  const expectedSheetName = ["Contract", "Agreement Tracker", "Company"].indexOf(
-    String(entityLabel || "").trim()
-  ) >= 0 ? String(entityLabel || "").trim() : "";
-  if (!expectedSheetName) {
-    throw new Error("Target modul replacement tidak valid.");
-  }
+  const expectedSheetName = ["Contract", "Agreement Tracker", "Company"].indexOf(String(entityLabel || "").trim()) >= 0
+    ? String(entityLabel || "").trim() : "";
+  if (!expectedSheetName) throw new Error("Target modul replacement tidak valid.");
   const requestedSheetName = String(sheetName || expectedSheetName).trim();
-  if (requestedSheetName !== expectedSheetName) {
-    throw new Error(
-      "Aksi " + entityLabel + " hanya boleh memproses sheet '" + expectedSheetName + "'."
-    );
-  }
+  if (requestedSheetName !== expectedSheetName) throw new Error("Aksi " + entityLabel + " hanya boleh memproses sheet '" + expectedSheetName + "'.");
   sheetName = expectedSheetName;
+  const companySheet = entityLabel === "Company" ? getCompanySheetOrThrow_(sheetName) : null;
+  if (companySheet) ensureCompanyVersionColumn_(companySheet);
   const conflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
   if (conflict) return conflict;
-  return saveRowsToSheet_(sheetName, rows);
+  const safeRows = companySheet ? prepareCompanyReplacementRows_(companySheet, rows) : rows;
+  return saveRowsToSheet_(sheetName, safeRows);
 }
 
 function replaceSheetContentsSafely_(sheet, headers, values) {
@@ -2720,6 +2787,46 @@ function buildIncomingHeaders_(sheet, rows) {
    COMPANY
 ========================================================= */
 
+function ensureCompanyVersionColumn_(sheet) {
+  const lastColumn = sheet.getLastColumn();
+  if (lastColumn < 1) throw new Error("Sheet Company belum mempunyai header.");
+  let headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  if (keyColumn < 0) throw new Error("Kolom 'No Company' tidak ditemukan.");
+  let versionIndex = findHeaderIndex_(headers, ["Version"]);
+  let changed = false;
+  if (versionIndex < 0) {
+    versionIndex = headers.length;
+    sheet.getRange(1, versionIndex + 1).setValue("Version");
+    headers.push("Version");
+    changed = true;
+  }
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    const count = lastRow - 1;
+    const keys = sheet.getRange(2, keyColumn + 1, count, 1).getDisplayValues();
+    const range = sheet.getRange(2, versionIndex + 1, count, 1);
+    const versions = range.getValues();
+    let versionChanged = false;
+    for (let i = 0; i < count; i++) {
+      const hasRecord = String(keys[i][0] || "").trim() !== "";
+      const current = Number(versions[i][0]);
+      if (hasRecord && (!Number.isSafeInteger(current) || current < 1)) {
+        versions[i][0] = 1;
+        versionChanged = true;
+      } else if (!hasRecord) versions[i][0] = "";
+    }
+    if (versionChanged) {
+      range.setValues(versions);
+      try { range.setNumberFormat("0"); } catch (ignore) {}
+      changed = true;
+    }
+  }
+  if (changed) bumpSheetRevision_(sheet.getName());
+  return headers;
+}
+
 function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
   const key = String(noCompany == null ? "" : noCompany).trim().toLowerCase();
   if (!key) throw new Error("No Company wajib diisi.");
@@ -2735,124 +2842,80 @@ function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
     const existing = String(values[index][keyColumn] || "").trim().toLowerCase();
     if (existing && existing === key) duplicates.push(rowNumber);
   }
-  if (duplicates.length) {
-    throw new Error("No Company '" + String(noCompany).trim() + "' sudah digunakan pada baris " + duplicates.slice(0, 5).join(", ") + ".");
-  }
+  if (duplicates.length) throw new Error("No Company '" + String(noCompany).trim() + "' sudah digunakan pada baris " + duplicates.slice(0, 5).join(", ") + ".");
   return true;
 }
 
 function addCompanyRow_(sheet, rowData) {
-
-
-
-  const headers = getHeadersOrThrow_(sheet);
+  const headers = ensureCompanyVersionColumn_(sheet);
   const noCompany = getObjectValue_(rowData || {}, "No Company");
   assertUniqueCompanyNo_(sheet, noCompany, 0);
-  const rowIndex = sheet.getLastRow() + 1;
-
+  const rowNumber = sheet.getLastRow() + 1;
   const row = headers.map(function (header) {
-    return getObjectValue_(rowData, header);
+    return header === "Version" ? 1 : getObjectValue_(rowData, header);
   });
-
-  forceTextColumns_(sheet, headers, rowIndex, 1);
-  sheet.getRange(rowIndex, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+  forceTextColumns_(sheet, headers, rowNumber, 1);
+  sheet.getRange(rowNumber, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
   const revision = bumpSheetRevision_(sheet.getName());
-
-  return {
-    success: true,
-    message: "Baris Company berhasil ditambahkan.",
-    rowNumber: rowIndex,
-    revision: revision
-  };
+  return { success: true, message: "Baris Company berhasil ditambahkan.", rowNumber: rowNumber, version: 1, revision: revision };
 }
 
-function editCompanyRow_(sheet, rowData, originalNoCompany) {
+function editCompanyRow_(sheet, rowData, originalNoCompany, expectedVersion) {
+  const headers = ensureCompanyVersionColumn_(sheet);
   const values = sheet.getDataRange().getDisplayValues();
-
-  if (!values.length) {
-    throw new Error("Sheet Company belum mempunyai header.");
-  }
-
-  const headers = values[0].map(function (value) {
-    return String(value || "").trim();
-  });
-
+  if (!values.length) throw new Error("Sheet Company belum mempunyai header.");
   const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
-
-  if (keyColumn < 0) {
-    throw new Error("Kolom 'No Company' tidak ditemukan.");
-  }
-
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
   const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
-  const matchingOriginalRows = [];
-  for (let scan = 1; scan < values.length; scan++) {
-    if (key && String(values[scan][keyColumn] || "").trim() === key) matchingOriginalRows.push(scan + 1);
+  const matches = [];
+  for (let i = 1; i < values.length; i++) {
+    if (key && String(values[i][keyColumn] || "").trim() === key) matches.push(i + 1);
   }
-  if (matchingOriginalRows.length > 1) {
-    throw new Error("No Company '" + key + "' tidak unik. Edit dibatalkan agar baris yang salah tidak tertimpa.");
-  }
+  if (matches.length > 1) throw new Error("No Company '" + key + "' tidak unik. Edit dibatalkan agar baris yang salah tidak tertimpa.");
+  if (!matches.length) throw new Error("No Company '" + key + "' tidak ditemukan. Muat ulang data sebelum menyimpan.");
+  const rowNumber = matches[0], existingRow = values[rowNumber - 1];
+  assertCanEditCompanyRow_(headers, existingRow);
+  const currentVersion = Number(existingRow[versionColumn] || 0);
+  const conflict = expectedVersionConflict_(expectedVersion, currentVersion, "Company", "", "");
+  if (conflict) return conflict;
 
-  for (let index = 1; index < values.length; index++) {
-    if (key && String(values[index][keyColumn] || "").trim() === key) {
-      assertCanEditCompanyRow_(headers, values[index]);
-      const existingRow = values[index];
-      const activeProfile = getCurrentUserProfile_();
-      const vendorOwnEdit =
-        ROLE_ENFORCEMENT_ENABLED &&
-        !roleHasPermission_(activeProfile, "company.manage") &&
-        roleHasPermission_(activeProfile, "company.edit_own");
-      const companyIdentityFields = [
-        "nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"
-      ];
-      const newRow = headers.map(function (header, columnIndex) {
-        const normalizedHeader = String(header || "")
-          .trim().toLowerCase().replace(/[\s_-]+/g, "");
-        if (vendorOwnEdit && companyIdentityFields.indexOf(normalizedHeader) >= 0) {
-          return existingRow[columnIndex];
-        }
-        return Object.prototype.hasOwnProperty.call(rowData, header)
-          ? normalizeCellValue_(rowData[header])
-          : existingRow[columnIndex];
-      });
-      assertUniqueCompanyNo_(sheet, newRow[keyColumn], index + 1);
-
-      forceTextColumns_(sheet, headers, index + 1, 1);
-      sheet.getRange(index + 1, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
-      const revision = bumpSheetRevision_(sheet.getName());
-
-      return {
-        success: true,
-        message: "Baris Company berhasil diperbarui.",
-        rowNumber: index + 1,
-        revision: revision
-      };
-    }
-  }
-
-  // Vendor tidak boleh membuat perusahaan baru lewat jalur EDIT.
-  if (
-    ROLE_ENFORCEMENT_ENABLED &&
-    !roleHasPermission_(getCurrentUserProfile_(), "company.manage")
-  ) {
-    throw new Error("Profil Company yang sesuai dengan akun Anda tidak ditemukan.");
-  }
-
-  // Kompatibilitas admin untuk data lama.
-  return addCompanyRow_(sheet, rowData);
+  const profile = getCurrentUserProfile_();
+  const vendorOwnEdit = ROLE_ENFORCEMENT_ENABLED &&
+    !roleHasPermission_(profile, "company.manage") &&
+    roleHasPermission_(profile, "company.edit_own");
+  const identityFields = ["nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"];
+  const newRow = headers.map(function (header, columnIndex) {
+    const normalized = String(header || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+    if (header === "Version") return currentVersion + 1;
+    if (vendorOwnEdit && identityFields.indexOf(normalized) >= 0) return existingRow[columnIndex];
+    return Object.prototype.hasOwnProperty.call(rowData || {}, header)
+      ? normalizeCellValue_(rowData[header]) : existingRow[columnIndex];
+  });
+  assertUniqueCompanyNo_(sheet, newRow[keyColumn], rowNumber);
+  forceTextColumns_(sheet, headers, rowNumber, 1);
+  sheet.getRange(rowNumber, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
+  const revision = bumpSheetRevision_(sheet.getName());
+  return { success: true, message: "Baris Company berhasil diperbarui.", rowNumber: rowNumber, version: currentVersion + 1, revision: revision };
 }
 
-function deleteCompanyRow_(sheet, originalNoCompany) {
+function deleteCompanyRow_(sheet, originalNoCompany, expectedVersion) {
+  ensureCompanyVersionColumn_(sheet);
   assertUniqueCompanyNo_(sheet, originalNoCompany, 0);
-  const result = deleteRowByKey_(
-    sheet,
-    ["No Company", "Company No", "Vendor No"],
-    originalNoCompany,
-    "Company"
-  );
-  if (result && result.success) {
-    result.revision = bumpSheetRevision_(sheet.getName());
-  }
-  return result;
+  const values = sheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
+  const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
+  const matches = [];
+  for (let i = 1; i < values.length; i++) if (String(values[i][keyColumn] || "").trim() === key) matches.push(i + 1);
+  if (matches.length > 1) throw new Error("No Company '" + key + "' tidak unik. Delete dibatalkan.");
+  if (!matches.length) return { success: false, message: "No Company '" + key + "' tidak ditemukan." };
+  const rowNumber = matches[0], currentVersion = Number(values[rowNumber - 1][versionColumn] || 0);
+  const conflict = expectedVersionConflict_(expectedVersion, currentVersion, "Company", "", "");
+  if (conflict) return conflict;
+  sheet.deleteRow(rowNumber);
+  const revision = bumpSheetRevision_(sheet.getName());
+  return { success: true, message: "Data Company berhasil dihapus.", deletedKey: key, deletedVersion: currentVersion, revision: revision };
 }
 
 /* =========================================================

@@ -3,6 +3,8 @@ import vm from 'node:vm';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const companyFrontend = fs.readFileSync(path.join(root, 'vendor-company', 'script.js'), 'utf8');
+const vendorFrontend = fs.readFileSync(path.join(root, 'vendor-requests', 'script.js'), 'utf8');
 const backendSource = fs.readFileSync(path.join(root, 'backend', 'Code.gs'), 'utf8');
 const backendContext = {
   PropertiesService: {
@@ -344,6 +346,22 @@ assert(
   backendContext.assertUniqueCompanyNo_(companyIntegritySheet, 'C-001', 2) === true,
   'Company EDIT could not retain its existing unique identity.'
 );
+
+const companyVersionChecks = [
+  /function ensureCompanyVersionColumn_\(sheet\)[\s\S]{0,2200}bumpSheetRevision_\(sheet\.getName\(\)\)/.test(backendSource),
+  /function addCompanyRow_\(sheet, rowData\)[\s\S]{0,1500}header === "Version" \? 1/.test(backendSource),
+  /function editCompanyRow_\(sheet, rowData, originalNoCompany, expectedVersion\)[\s\S]{0,2800}expectedVersionConflict_[\s\S]{0,1400}currentVersion \+ 1/.test(backendSource),
+  /function deleteCompanyRow_\(sheet, originalNoCompany, expectedVersion\)[\s\S]{0,1800}expectedVersionConflict_[\s\S]{0,500}deleteRow/.test(backendSource),
+  /expectedVersion: action === "EDIT_COMPANY" \? Number\(row\.version\)/.test(companyFrontend) && /expectedVersion: Number\(row\.version\)/.test(companyFrontend)
+];
+assert(companyVersionChecks.every(Boolean), 'Company row-level Version control is incomplete.');
+const vendorVersionChecks = [
+  /function ensureVendorRequestsSheet_\(\)[\s\S]{0,2600}versions\[i\]\[0\] = 1/.test(backendSource),
+  /set\("version",1\)/.test(backendSource),
+  /function updateVendorRequest_\(body\)[\s\S]{0,3200}expectedVersionConflict_[\s\S]{0,2200}setValues\(\[sanitizeSpreadsheetRow_\(row\)\]\)/.test(backendSource),
+  /expectedVersion\}\);/.test(vendorFrontend)
+];
+assert(vendorVersionChecks.every(Boolean), 'Vendor Requests row-level Version control is incomplete.');
 
 const agreementRows = [
   ['Work Order', 'Description'],
