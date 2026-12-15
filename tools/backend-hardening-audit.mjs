@@ -351,7 +351,7 @@ const agreementRows = [
   ['WO-002', 'Project B']
 ];
 assert(
-  JSON.stringify(backendContext.assertUniqueAgreementWorkOrder_(agreementRows, 'wo-001', 2)) === '[2]',
+  JSON.stringify(backendContext.assertUniqueAgreementWorkOrder_(agreementRows, 'wo-001', 3)) === '[2]',
   'Agreement Tracker failed to resolve one unique Work Order.'
 );
 assert(
