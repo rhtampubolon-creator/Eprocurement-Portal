@@ -6864,7 +6864,7 @@ function activeSuperAdminEmailsForDirectEdit_() {
     const email = String(values[row][map.email] || "").trim().toLowerCase();
     const role = normalizeRole_(values[row][map.role] || "");
     const active = parseActiveFlag_(values[row][map.active], false);
-    if (email && role === "SUPER_ADMIN" && active && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    if (email && role === "SUPER_ADMIN" && active && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       emails.push(email);
     }
   }
