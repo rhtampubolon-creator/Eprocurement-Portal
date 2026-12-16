@@ -6214,8 +6214,9 @@ function spreadsheetGroupForSheet_(sheetName) {
       name === String(VENDOR_REQUESTS_SHEET_NAME).toLowerCase() ||
       name === String(REBID_REQUEST_SHEET_NAME).toLowerCase()) return "OPERATION";
 
-  // Admin, Company, dan Contract Management tetap berada di Core Master.
-  // Agreement Tracker secara eksplisit dirutekan ke spreadsheet AGREEMENT di atas.
+  // Admin dan Company tetap berada di Core Master.
+// Agreement Tracker menjadi canonical storage untuk Agreement/Contract.
+// Alias API lama "Contract" belum dipindahkan sampai compatibility migration selesai.
   return "CORE";
 }
 
@@ -6253,7 +6254,7 @@ function getSpreadsheet_(sheetNameOrGroup) {
 
 function testFourSpreadsheetRouting() {
   const expectedSheets = {
-    CORE: [DEFAULT_SHEET_NAME, DEFAULT_COMPANY_SHEET_NAME, "Contract"],
+    CORE: [DEFAULT_SHEET_NAME, DEFAULT_COMPANY_SHEET_NAME],
     OPERATION: [DOCUMENT_WORKSPACE_SHEET_NAME, VENDOR_REQUESTS_SHEET_NAME, REBID_REQUEST_SHEET_NAME],
     ACTIVITY: [AUDIT_LOG_SHEET_NAME, RECENT_ACTIVITY_SHEET_NAME],
     SECURITY: [USERS_SHEET_NAME],
@@ -6838,7 +6839,7 @@ function jsonOutput_(object) {
 ========================================================= */
 function directEditDatabaseGroups_() {
   return {
-    CORE: ["Admin", "Company", "Contract"],
+    CORE: ["Admin", "Company"],
     OPERATION: [DOCUMENT_WORKSPACE_SHEET_NAME, VENDOR_REQUESTS_SHEET_NAME, REBID_REQUEST_SHEET_NAME],
     ACTIVITY: [AUDIT_LOG_SHEET_NAME, RECENT_ACTIVITY_SHEET_NAME],
     SECURITY: [USERS_SHEET_NAME],

@@ -136,3 +136,97 @@ The application owner/designer is the sole direct Google Sheets administrator fo
 This is intentionally scoped to the Apps Script editor preflight and direct spreadsheet administration. It does **not** change the website's existing login or role authorization model for Buyer, Section Head, Department Head, or Vendor. Those users continue to authenticate and receive permissions through the existing application user records and backend checks.
 
 The implementation fails closed if the effective user is unavailable, the project owner cannot be read, or the effective user does not match the project owner. No spreadsheet permissions, sheet protections, triggers, production data, or deployment are changed by this code update.
+
+
+## 11. Agreement Tracker replaces legacy Contract — audit and migration plan
+
+### Architecture decision
+
+The physical `Contract` sheet is no longer expected in the CORE database. The existing `Agreement Tracker` sheet in the AGREEMENT database is the canonical future storage and module for Agreement/Contract management.
+
+The read-only database preflight and the manual spreadsheet-routing inventory have been updated accordingly:
+
+- CORE expected tabs: `Admin`, `Company`.
+- AGREEMENT expected tab: `Agreement Tracker`.
+- A missing `Contract` tab in CORE is no longer an audit defect.
+- This inventory-only adjustment does not yet redirect legacy Contract API calls or change frontend navigation.
+
+### Current source-code findings
+
+The migration is not a simple rename. Two independent data models and UI flows exist:
+
+1. Legacy Contract Management (`detail-contract/script.js`) reads/writes the physical sheet `Contract`, uses `REPLACE_CONTRACTS`, optimistic sheet Revision, Contract ID/Version metadata, and exposes contract-specific fields.
+2. Agreement Tracker (`agreement-tracker/script.js`) reads/writes `Agreement Tracker`, uses `REPLACE_AGREEMENT_TRACKER`, sheet Revision, Work Order uniqueness, and tracker-specific fields.
+3. Smart Contract Reminder in the main `script.js` still reads `Contract` and consumes legacy fields such as Contract Name, No Contract, PR No, Company Name, and Due Date.
+4. Navigation, recent activity, role module lists, and update-history labels still contain `detailContract` / `Contract Management` references.
+5. Backend still has a physical-sheet route for `Contract`, a `REPLACE_CONTRACTS` action, `contract.view` / `contract.manage` permissions, and a Contract activity type. These are compatibility surfaces that must be deliberately migrated, not deleted indiscriminately.
+
+### Non-destructive canonical schema strategy
+
+Use the existing AGREEMENT spreadsheet and existing `Agreement Tracker` tab as the canonical store. Preserve its current columns and records. Extend the schema additively with nullable legacy-contract fields; do not rename or repurpose semantically different tracker fields.
+
+Existing Agreement Tracker fields retained unchanged:
+
+- `Work Order`, `Description`, `Vendor`, `Buyer`, `User`, `Assigned To`
+- `Start Date`, `Due Date`, `% Complete`, `Status`, `Remarks`, `To Do`
+
+Legacy Contract fields to preserve as distinct fields:
+
+- `Contract ID`, `Contract Name`, `Company Name`
+- `Date Sign/Efektif Date` (contract effective/sign date)
+- `Contract Due Date` (separate from tracker task `Due Date`)
+- `Cost Contract/Est.Cost Contract`, `Est Cost`
+- `Contact Person Vendor`, `Phone`, `Address Sent Contract`
+- `PR No`, `PIC User`, `Email PIC User`, `Letter No`, `No Contract`
+- `Date Del via Kurir`
+- `Contract Version`, `Contract Created At`, `Contract Created By`, `Contract Updated At`, `Contract Updated By`
+
+Do not merge `Work Order` with `No Contract`, `Description` with `Contract Name`, `Vendor` with `Company Name`, or tracker `Due Date` with `Contract Due Date` without an approved business rule. Keep both values where meanings may differ. Preserve Contract ID and Work Order as separate identifiers; establish explicit uniqueness rules for each.
+
+### Compatibility and migration sequence
+
+**Phase A — Audit-only (current change):**
+- Stop treating CORE/Contract as an expected physical tab.
+- Keep all existing legacy code paths intact while migration is designed.
+- Document all consumers and data fields.
+- Do not change production data or app routing.
+
+**Phase B — Data source and backup verification:**
+- Inspect the canonical Agreement Tracker headers and data before any schema change.
+- Check whether any legacy Contract records remain in browser cache, exported files, backups, or other sources; the CORE preflight found no physical Contract tab, so there is no confirmed sheet source to migrate from.
+- Export/backup the current Agreement Tracker dataset and any recoverable legacy Contract cache/source.
+- Produce a row-count, key-uniqueness, and field-completeness baseline.
+
+**Phase C — Additive schema migration:**
+- Add only missing legacy-contract columns at the end of the Agreement Tracker header, preserving existing columns, order, rows, formatting, and values.
+- Make the migration idempotent and lock-protected.
+- Snapshot the full existing sheet before changes; rollback if header extension or data write fails.
+- Advance the Agreement Tracker Revision once after a successful schema migration.
+- Never create a new CORE/Contract sheet automatically.
+
+**Phase D — Backend compatibility adapter:**
+- Route legacy `Contract` reads to the canonical Agreement Tracker source through an explicit adapter.
+- Keep `REPLACE_CONTRACTS` temporarily as a compatibility action, but translate legacy Contract payloads to the canonical extended schema.
+- Preserve Agreement Tracker fields during legacy Contract writes; never replace the canonical dataset with a partial legacy payload.
+- Keep exact expected-sheet validation, Version/Revision checks, ScriptLock, audit actor derivation, duplicate-key rejection, and rollback behavior.
+- Retain `contract.view` / `contract.manage` as temporary permission aliases to Agreement Tracker permissions until role records and frontend consumers are migrated.
+- Keep historical `CONTRACT` activity readable; write new canonical events as `AGREEMENT` only after consumer compatibility is verified.
+
+**Phase E — Frontend consolidation:**
+- Make Agreement Tracker the sole user-facing module and navigation destination.
+- Integrate the still-required legacy Contract fields and actions into the canonical Agreement Tracker experience.
+- Redirect old `detailContract` deep links, reminders, and recent-activity links to Agreement Tracker during a compatibility window.
+- Update Smart Contract Reminder to consume canonical Agreement Tracker rows and legacy-contract extension fields.
+- Preserve import/export, filters, row editing, vendor/company autofill, activity history, reminder behavior, and role-specific view/edit controls.
+- Remove duplicate Contract navigation only after all callers and deep links are verified.
+
+**Phase F — Regression and cutover:**
+- Test legacy payload translation, full-sheet replacement, stale Revision conflicts, duplicate Work Order and Contract ID, empty rows, and partial-write rollback.
+- Test Buyer, Contract role, Super Admin, Section Head, Department Head, and Vendor permissions.
+- Verify reminders and recent activity from both legacy and canonical records.
+- Compare pre/post row counts and field checksums; reconcile before declaring cutover.
+- Keep the legacy `REPLACE_CONTRACTS` adapter for at least one compatibility/release window; remove only after telemetry and repository search show no remaining caller.
+
+### Current status and safety boundary
+
+Only the audit inventory and routing-test expectation are being adjusted in this step. No data schema migration, API alias, frontend navigation, permission change, spreadsheet protection, trigger, production deployment, or production data mutation is included. The actual backend consolidation must be a separate, regression-tested change after the source-data backup and field mapping are approved.
