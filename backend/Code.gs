@@ -6986,6 +6986,155 @@ function previewSuperAdminDirectEditAccess() {
   };
 }
 
+/**
+ * Read-only audit of permissions granted on ancestor folders for all
+ * E-Procurement databases. Folder grants may propagate to contained files.
+ * This reports visible principals but does not expand Google Group membership.
+ */
+function previewSuperAdminInheritedAccess() {
+  const requesterEmail = directEditSuperAdminEmail_();
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+  const maxFoldersPerDatabase = 25;
+  const maxDepth = 10;
+
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const file = DriveApp.getFileById(spreadsheet.getId());
+    const queue = [];
+    const visited = {};
+    const parentFolders = [];
+    const accessErrors = [];
+    let traversalTruncated = false;
+
+    try {
+      const parents = file.getParents();
+      while (parents.hasNext()) queue.push({ folder: parents.next(), depth: 1 });
+    } catch (error) {
+      accessErrors.push("File parents: " + errorMessage_(error));
+    }
+
+    while (queue.length) {
+      if (parentFolders.length >= maxFoldersPerDatabase) {
+        traversalTruncated = true;
+        break;
+      }
+
+      const item = queue.shift();
+      const folder = item.folder;
+      const depth = item.depth;
+      if (depth > maxDepth) {
+        traversalTruncated = true;
+        continue;
+      }
+
+      let folderId = "";
+      try {
+        folderId = String(folder.getId() || "");
+      } catch (error) {
+        accessErrors.push("Folder ID: " + errorMessage_(error));
+        continue;
+      }
+      if (!folderId || visited[folderId]) continue;
+      visited[folderId] = true;
+
+      let folderName = "";
+      let ownerEmail = "";
+      let editorEmails = [];
+      let viewerEmails = [];
+      let sharingAccess = "UNKNOWN";
+      let sharingPermission = "UNKNOWN";
+      const folderErrors = [];
+
+      try { folderName = String(folder.getName() || ""); }
+      catch (error) { folderErrors.push("Name: " + errorMessage_(error)); }
+      try {
+        const owner = folder.getOwner();
+        ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+      } catch (error) {
+        folderErrors.push("Owner: " + errorMessage_(error));
+      }
+      try {
+        editorEmails = folder.getEditors().map(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase();
+        }).filter(Boolean).sort();
+      } catch (error) {
+        folderErrors.push("Editors: " + errorMessage_(error));
+      }
+      try {
+        viewerEmails = folder.getViewers().map(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase();
+        }).filter(Boolean).sort();
+      } catch (error) {
+        folderErrors.push("Viewers: " + errorMessage_(error));
+      }
+      try { sharingAccess = String(folder.getSharingAccess()); }
+      catch (error) { folderErrors.push("Sharing access: " + errorMessage_(error)); }
+      try { sharingPermission = String(folder.getSharingPermission()); }
+      catch (error) { folderErrors.push("Sharing permission: " + errorMessage_(error)); }
+
+      const effectiveEditors = Array.from(new Set(editorEmails.concat(ownerEmail ? [ownerEmail] : [])));
+      const nonSuperAdminEditors = effectiveEditors.filter(function (email) {
+        return email !== requesterEmail;
+      });
+      const broadSharing = /DOMAIN|ANYONE/i.test(sharingAccess);
+      const broadEditSharing = broadSharing && /EDIT/i.test(sharingPermission);
+
+      parentFolders.push({
+        folderName: folderName,
+        folderId: folderId,
+        depth: depth,
+        ownerEmail: ownerEmail,
+        folderEditors: editorEmails,
+        nonSuperAdminEditors: nonSuperAdminEditors,
+        folderViewers: viewerEmails,
+        sharingAccess: sharingAccess,
+        sharingPermission: sharingPermission,
+        broadSharing: broadSharing,
+        broadEditSharing: broadEditSharing,
+        accessErrors: folderErrors
+      });
+
+      try {
+        const ancestors = folder.getParents();
+        while (ancestors.hasNext()) queue.push({ folder: ancestors.next(), depth: depth + 1 });
+      } catch (error) {
+        accessErrors.push("Ancestors of " + (folderName || folderId) + ": " + errorMessage_(error));
+      }
+    }
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      parentFolderCount: parentFolders.length,
+      parentFolders: parentFolders,
+      traversalTruncated: traversalTruncated,
+      accessErrors: accessErrors
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    requesterEmail: requesterEmail,
+    databaseCount: databases.length,
+    databases: databases,
+    limitations: [
+      "This audit lists permissions visible on ancestor folders; it does not expand membership of Google Groups.",
+      "Shared Drive membership and organization-level policies may require a separate Drive administrator review.",
+      "No Drive sharing, folder permission, spreadsheet permission, sheet protection, cell data, Script Properties, or triggers were changed."
+    ]
+  };
+}
+
+function previewSuperAdminInheritedAccessJson() {
+  const result = previewSuperAdminInheritedAccess();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 function previewSuperAdminDirectEditAccessJson() {
   const result = previewSuperAdminDirectEditAccess();
   Logger.log(JSON.stringify(result, null, 2));

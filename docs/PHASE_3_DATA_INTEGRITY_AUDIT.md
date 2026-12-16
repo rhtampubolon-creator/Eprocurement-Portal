@@ -230,3 +230,10 @@ Do not merge `Work Order` with `No Contract`, `Description` with `Contract Name`
 ### Current status and safety boundary
 
 Only the audit inventory and routing-test expectation are being adjusted in this step. No data schema migration, API alias, frontend navigation, permission change, spreadsheet protection, trigger, production deployment, or production data mutation is included. The actual backend consolidation must be a separate, regression-tested change after the source-data backup and field mapping are approved.
+
+
+## 11. Read-only inherited-folder access audit
+
+A separate diagnostic, `previewSuperAdminInheritedAccessJson()`, has been added to enumerate ancestor folders for each of the five database spreadsheets. It reports folder owners, visible editor/viewer principals, sharing scope, broad-sharing flags, traversal limits, and access errors. The function is read-only and does not change file or folder permissions.
+
+The diagnostic does not expand Google Group membership and does not fully resolve Shared Drive membership or organization-level policies. Any group principal or inherited folder grant must be reviewed before enforcing a Super Admin-only direct-edit policy. This step does not apply sheet protections or change production permissions.
