@@ -59,7 +59,7 @@ The backend hardening regression covers expected Version/Revision behavior, stal
 ## 5. Remaining risks and follow-up work
 
 1. **Google Sheets is not a transactional database.** Single-range writes and rollback snapshots reduce partial-write risk, but a failed rollback or a multi-sheet operation can still require manual recovery.
-2. **Manual spreadsheet edits do not automatically advance ScriptProperties revisions.** Revision checks reliably cover application writes and the backend's own migrations; direct edits made outside the application remain an operational control gap.
+2. **Manual spreadsheet edits do not automatically advance ScriptProperties revisions.** A read-only Super Admin direct-edit access preflight has now been added to inventory the five database files, active Super Admin roster, file owners, editors/viewers, domain/link sharing, and existing sheet/range protections. This is diagnostic only: direct-edit protection and edit-trigger installation are not yet enabled, and must not be inferred from the preflight.
 3. **Some non-Procurement row-level modules still rely on ScriptLock without per-row optimistic Version checks.** Company and Vendor Requests now have row-level Version checks. Remaining modules should be prioritized according to write frequency and business impact.
 4. **Legacy offline queues can carry stale revisions.** They now fail with a conflict rather than overwrite newer server data; users may need to reload and reconcile pending changes.
 5. **Smart Import uses a durable idempotency ledger.** Committed receipts survive ScriptCache expiry and can be replayed by actor plus ClientMutationId. Prepared writes are reconciled using row mutation markers; partial or ambiguous outcomes fail closed and require manual reconciliation. Ledger retention and archival policy should be defined before high-volume production rollout.
@@ -104,3 +104,25 @@ Implemented on `feature/phase-1-security`:
 - Successful retries return the original durable result with `replayed: true`.
 
 Regression coverage now checks durable receipt persistence, replay, payload-fingerprint mismatch rejection, safe PROCESSING retries, and recovery of a PREPARED transaction from row mutation markers. CI results are required before this sub-phase is considered complete. Live staging remains deferred.
+
+
+## 9. Phase 3B.3 — Super Admin Direct-Edit Access Preflight
+
+Implemented on `feature/phase-1-security`:
+
+- Added `previewSuperAdminDirectEditAccess()` and `previewSuperAdminDirectEditAccessJson()` as Apps Script editor entry points.
+- The active Super Admin roster is read from the Security database's `Users` sheet and requires normalized role `SUPER_ADMIN`, a valid email, and `Active = true`.
+- The preflight inventories all five configured database groups: CORE, OPERATION, ACTIVITY, SECURITY, and AGREEMENT.
+- For each spreadsheet it reports owner identity, direct editors/viewers, broad domain/link sharing, expected/missing tabs, and existing sheet/range protections.
+- The preflight requires the executing Google account to be an active Super Admin.
+- The function is intentionally read-only. It does not alter Drive sharing, protected sheets/ranges, spreadsheet cell contents, Script Properties, or install triggers.
+
+**Important limitations and next steps:**
+
+- This is an inventory/preflight, not an enforcement control. Non-Super Admin direct edit access has not yet been revoked.
+- The next change must be planned from the actual preflight output. File-level permissions, shared-drive inherited access, group permissions, and spreadsheet owners must be reviewed before applying protections.
+- Installable edit/change triggers can update row Version and sheet Revision after manual edits, but triggers are asynchronous. They must not be treated as an atomic transaction or the only stale-write defense.
+- A maintenance/reconciliation protocol is required for manual edits so application writes cannot race with a pending direct-edit reconciliation.
+- No live Google Sheets permission, trigger, protection, production Apps Script deployment, or production data was changed during this commit.
+
+**Current status:** preflight code and static regression checks added; live preflight execution and protection enforcement remain pending.
