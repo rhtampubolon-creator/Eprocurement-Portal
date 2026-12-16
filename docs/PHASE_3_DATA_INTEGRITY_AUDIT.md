@@ -111,10 +111,11 @@ Regression coverage now checks durable receipt persistence, replay, payload-fing
 Implemented on `feature/phase-1-security`:
 
 - Added `previewSuperAdminDirectEditAccess()` and `previewSuperAdminDirectEditAccessJson()` as Apps Script editor entry points.
-- The active Super Admin roster is read from the Security database's `Users` sheet and requires normalized role `SUPER_ADMIN`, a valid email, and `Active = true`.
+- Direct Google Sheets administration identifies the Apps Script project owner using `Session.getEffectiveUser()` and verifies that identity against the Drive owner of the Apps Script project file. This avoids relying on `Session.getActiveUser()`, which may be blank for an `Execute as: Me` deployment.
+- This owner-only preflight is separate from website application roles. Buyer, Section Head, Department Head, and Vendor authentication/authorization continues to use the existing `Users` records and backend role checks; those flows are not changed by this preflight adjustment.
 - The preflight inventories all five configured database groups: CORE, OPERATION, ACTIVITY, SECURITY, and AGREEMENT.
 - For each spreadsheet it reports owner identity, direct editors/viewers, broad domain/link sharing, expected/missing tabs, and existing sheet/range protections.
-- The preflight requires the executing Google account to be an active Super Admin.
+- The preflight requires the executing Google account to match the verified owner of the Apps Script project file. Projects where Drive does not expose a file owner (for example, some Shared Drive configurations) fail closed and need a separately configured owner identity.
 - The function is intentionally read-only. It does not alter Drive sharing, protected sheets/ranges, spreadsheet cell contents, Script Properties, or install triggers.
 
 **Important limitations and next steps:**
@@ -126,3 +127,12 @@ Implemented on `feature/phase-1-security`:
 - No live Google Sheets permission, trigger, protection, production Apps Script deployment, or production data was changed during this commit.
 
 **Current status:** preflight code and static regression checks added; live preflight execution and protection enforcement remain pending.
+
+
+## 10. Super Admin identity clarification
+
+The application owner/designer is the sole direct Google Sheets administrator for the current rollout. The preflight now resolves this identity from the Apps Script effective user and verifies it against the Apps Script project's Drive file owner. It no longer requires the owner's email to be present as an active `SUPER_ADMIN` row in the application's `Users` sheet.
+
+This is intentionally scoped to the Apps Script editor preflight and direct spreadsheet administration. It does **not** change the website's existing login or role authorization model for Buyer, Section Head, Department Head, or Vendor. Those users continue to authenticate and receive permissions through the existing application user records and backend checks.
+
+The implementation fails closed if the effective user is unavailable, the project owner cannot be read, or the effective user does not match the project owner. No spreadsheet permissions, sheet protections, triggers, production data, or deployment are changed by this code update.

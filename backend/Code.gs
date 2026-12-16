@@ -6846,40 +6846,43 @@ function directEditDatabaseGroups_() {
   };
 }
 
-function activeSuperAdminEmailsForDirectEdit_() {
-  const spreadsheet = getSpreadsheet_(USERS_SHEET_NAME);
-  const sheet = spreadsheet.getSheetByName(USERS_SHEET_NAME);
-  if (!sheet || sheet.getLastRow() < 2) {
-    throw new Error("Sheet Users belum tersedia atau belum memiliki akun Super Admin aktif.");
+function directEditSuperAdminEmail_() {
+  // Deployment menggunakan Execute as: Me. EffectiveUser mengidentifikasi
+  // akun yang menjalankan otoritas script; ActiveUser dapat kosong pada mode ini.
+  const effectiveEmail = String(Session.getEffectiveUser().getEmail() || "")
+    .trim()
+    .toLowerCase();
+  if (!effectiveEmail) {
+    throw new Error("Email akun pelaksana Apps Script tidak tersedia. Pastikan dijalankan oleh pemilik project.");
   }
 
-  const values = sheet.getDataRange().getDisplayValues();
-  const map = userHeaderMap_(values[0] || []);
-  if (map.email == null || map.role == null || map.active == null) {
-    throw new Error("Kolom Email, Role, dan Active wajib tersedia pada sheet Users.");
+  // Pastikan akun pelaksana benar-benar pemilik file project Apps Script,
+  // bukan sekadar editor yang memiliki akses ke editor script.
+  let ownerEmail = "";
+  try {
+    const scriptFile = DriveApp.getFileById(ScriptApp.getScriptId());
+    const owner = scriptFile.getOwner();
+    ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+  } catch (error) {
+    throw new Error("Tidak dapat memverifikasi pemilik project Apps Script: " + errorMessage_(error));
   }
 
-  const emails = [];
-  for (let row = 1; row < values.length; row++) {
-    const email = String(values[row][map.email] || "").trim().toLowerCase();
-    const role = normalizeRole_(values[row][map.role] || "");
-    const active = parseActiveFlag_(values[row][map.active], false);
-    if (email && role === "SUPER_ADMIN" && active && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      emails.push(email);
-    }
+  if (!ownerEmail) {
+    throw new Error("Pemilik project Apps Script tidak dapat diverifikasi. Untuk project di Shared Drive, konfigurasi Super Admin khusus diperlukan sebelum preflight.");
+  }
+  if (effectiveEmail !== ownerEmail) {
+    throw new Error("Preflight hanya dapat dijalankan oleh pemilik project Apps Script. Akun pelaksana tidak cocok dengan pemilik project.");
   }
 
-  const unique = Array.from(new Set(emails)).sort();
-  if (!unique.length) throw new Error("Tidak ditemukan akun SUPER_ADMIN yang aktif pada sheet Users.");
-  return unique;
+  return ownerEmail;
 }
 
 function previewSuperAdminDirectEditAccess() {
-  const superAdminEmails = activeSuperAdminEmailsForDirectEdit_();
-  const requesterEmail = String(Session.getActiveUser().getEmail() || "").trim().toLowerCase();
-  if (!requesterEmail || superAdminEmails.indexOf(requesterEmail) < 0) {
-    throw new Error("Preflight hanya dapat dijalankan oleh akun Google yang terdaftar sebagai SUPER_ADMIN aktif.");
-  }
+  // Direct spreadsheet administration is reserved for the Apps Script project owner.
+  // Application user roles in the Users sheet remain unchanged and continue to
+  // govern Buyer, Section Head, Department Head, and Vendor website access.
+  const requesterEmail = directEditSuperAdminEmail_();
+  const superAdminEmails = [requesterEmail];
 
   const groups = directEditDatabaseGroups_();
   const databases = [];
