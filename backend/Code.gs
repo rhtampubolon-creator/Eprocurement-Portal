@@ -6830,6 +6830,164 @@ function jsonOutput_(object) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+
+/* =========================================================
+   SUPER ADMIN DIRECT SHEET ACCESS — READ-ONLY PREFLIGHT
+   This stage inventories the five database files and current sharing.
+   It deliberately performs no permission, protection, or trigger changes.
+========================================================= */
+function directEditDatabaseGroups_() {
+  return {
+    CORE: ["Admin", "Company", "Contract"],
+    OPERATION: [DOCUMENT_WORKSPACE_SHEET_NAME, VENDOR_REQUESTS_SHEET_NAME, REBID_REQUEST_SHEET_NAME],
+    ACTIVITY: [AUDIT_LOG_SHEET_NAME, RECENT_ACTIVITY_SHEET_NAME],
+    SECURITY: [USERS_SHEET_NAME],
+    AGREEMENT: ["Agreement Tracker"]
+  };
+}
+
+function activeSuperAdminEmailsForDirectEdit_() {
+  const spreadsheet = getSpreadsheet_(USERS_SHEET_NAME);
+  const sheet = spreadsheet.getSheetByName(USERS_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) {
+    throw new Error("Sheet Users belum tersedia atau belum memiliki akun Super Admin aktif.");
+  }
+
+  const values = sheet.getDataRange().getDisplayValues();
+  const map = userHeaderMap_(values[0] || []);
+  if (map.email == null || map.role == null || map.active == null) {
+    throw new Error("Kolom Email, Role, dan Active wajib tersedia pada sheet Users.");
+  }
+
+  const emails = [];
+  for (let row = 1; row < values.length; row++) {
+    const email = String(values[row][map.email] || "").trim().toLowerCase();
+    const role = normalizeRole_(values[row][map.role] || "");
+    const active = parseActiveFlag_(values[row][map.active], false);
+    if (email && role === "SUPER_ADMIN" && active && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      emails.push(email);
+    }
+  }
+
+  const unique = Array.from(new Set(emails)).sort();
+  if (!unique.length) throw new Error("Tidak ditemukan akun SUPER_ADMIN yang aktif pada sheet Users.");
+  return unique;
+}
+
+function previewSuperAdminDirectEditAccess() {
+  const superAdminEmails = activeSuperAdminEmailsForDirectEdit_();
+  const requesterEmail = String(Session.getActiveUser().getEmail() || "").trim().toLowerCase();
+  if (!requesterEmail || superAdminEmails.indexOf(requesterEmail) < 0) {
+    throw new Error("Preflight hanya dapat dijalankan oleh akun Google yang terdaftar sebagai SUPER_ADMIN aktif.");
+  }
+
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const file = DriveApp.getFileById(spreadsheet.getId());
+    let ownerEmail = "";
+    let editorEmails = [];
+    let viewerEmails = [];
+    let sharingAccess = "UNKNOWN";
+    let sharingPermission = "UNKNOWN";
+    const accessErrors = [];
+
+    try {
+      const owner = file.getOwner();
+      ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+    } catch (error) {
+      accessErrors.push("Owner: " + errorMessage_(error));
+    }
+    try {
+      editorEmails = file.getEditors().map(function (user) {
+        return String(user.getEmail() || "").trim().toLowerCase();
+      }).filter(Boolean).sort();
+    } catch (error) {
+      accessErrors.push("Editors: " + errorMessage_(error));
+    }
+    try {
+      viewerEmails = file.getViewers().map(function (user) {
+        return String(user.getEmail() || "").trim().toLowerCase();
+      }).filter(Boolean).sort();
+    } catch (error) {
+      accessErrors.push("Viewers: " + errorMessage_(error));
+    }
+    try { sharingAccess = String(file.getSharingAccess()); }
+    catch (error) { accessErrors.push("Sharing access: " + errorMessage_(error)); }
+    try { sharingPermission = String(file.getSharingPermission()); }
+    catch (error) { accessErrors.push("Sharing permission: " + errorMessage_(error)); }
+
+    const effectiveEditors = Array.from(new Set(editorEmails.concat(ownerEmail ? [ownerEmail] : [])));
+    const nonSuperAdminEditors = effectiveEditors.filter(function (email) {
+      return superAdminEmails.indexOf(email) < 0;
+    });
+    const missingSuperAdminEditors = superAdminEmails.filter(function (email) {
+      return effectiveEditors.indexOf(email) < 0;
+    });
+    const broadSharing = /DOMAIN|ANYONE/i.test(sharingAccess);
+    const broadEditSharing = broadSharing && /EDIT/i.test(sharingPermission);
+
+    const actualSheets = spreadsheet.getSheets().map(function (sheet) {
+      const sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+      const rangeProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE) || [];
+      return {
+        name: sheet.getName(),
+        sheetId: sheet.getSheetId(),
+        hidden: sheet.isSheetHidden(),
+        sheetProtectionCount: sheetProtections.length,
+        rangeProtectionCount: rangeProtections.length,
+        sheetProtectionEditors: sheetProtections.map(function (protection) {
+          return protection.getEditors().map(function (user) {
+            return String(user.getEmail() || "").trim().toLowerCase();
+          }).filter(Boolean).sort();
+        })
+      };
+    });
+    const expectedSheets = groups[group];
+    const missingSheets = expectedSheets.filter(function (name) {
+      return !actualSheets.some(function (item) { return item.name === name; });
+    });
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      ownerEmail: ownerEmail,
+      ownerIsSuperAdmin: Boolean(ownerEmail && superAdminEmails.indexOf(ownerEmail) >= 0),
+      fileEditors: editorEmails,
+      nonSuperAdminEditors: nonSuperAdminEditors,
+      missingSuperAdminFileEditors: missingSuperAdminEditors,
+      fileViewers: viewerEmails,
+      sharingAccess: sharingAccess,
+      sharingPermission: sharingPermission,
+      broadSharing: broadSharing,
+      broadEditSharing: broadEditSharing,
+      missingExpectedSheets: missingSheets,
+      sheets: actualSheets,
+      accessErrors: accessErrors
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    environment: APP_ENV,
+    requesterEmail: requesterEmail,
+    superAdminEmails: superAdminEmails,
+    databaseCount: databases.length,
+    databases: databases,
+    warning: "Preflight only. No Drive sharing, sheet protection, cell data, Script Properties, or triggers were changed."
+  };
+}
+
+function previewSuperAdminDirectEditAccessJson() {
+  const result = previewSuperAdminDirectEditAccess();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 /* =========================================================
    OPTIONAL TEST FUNCTIONS
    Jalankan manual satu kali untuk meminta izin Spreadsheet/Drive.
