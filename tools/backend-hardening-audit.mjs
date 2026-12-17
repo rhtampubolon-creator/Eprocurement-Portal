@@ -610,6 +610,167 @@ assert(atomicWriteFailed &&
        JSON.stringify(mockSheetData.slice(0, 3)) === JSON.stringify(originalSheetData),
   'Failed full-sheet replacement did not restore the previous sheet contents.');
 
+// Runtime rollback: a failed continuation-chunk write must restore the prior Workspace row.
+const originalEnsureWorkspaceChunkColumns = backendContext.ensureWorkspaceChunkColumns_;
+backendContext.ensureWorkspaceChunkColumns_ = () => {};
+const workspaceOriginalRow = [
+  'KEY-OLD', 'PR-OLD', 'R0', '{"old":true}', 1,
+  'buyer.a@example.com', '2026-01-01T00:00:00.000Z', 'old-continuation'
+];
+let workspaceGrid = [
+  ['Key', 'No PR', 'Round', 'Data JSON', 'Version', 'Updated By', 'Updated At', 'Data JSON Part 2'],
+  workspaceOriginalRow.slice()
+];
+let failWorkspaceContinuationOnce = true;
+const workspaceRollbackSheet = {
+  getLastColumn() { return 8; },
+  getRange(row, column, rowCount, columnCount) {
+    return {
+      getValues() {
+        return Array.from({ length: rowCount }, (_, rowOffset) =>
+          Array.from({ length: columnCount }, (_, columnOffset) =>
+            workspaceGrid[row - 1 + rowOffset]?.[column - 1 + columnOffset] ?? ''
+          )
+        );
+      },
+      setValues(values) {
+        if (row === 2 && column === 8 && failWorkspaceContinuationOnce) {
+          failWorkspaceContinuationOnce = false;
+          throw new Error('simulated workspace continuation write failure');
+        }
+        values.forEach((line, rowOffset) => {
+          while (workspaceGrid.length < row + rowOffset) workspaceGrid.push([]);
+          line.forEach((value, columnOffset) => {
+            const targetRow = workspaceGrid[row - 1 + rowOffset];
+            while (targetRow.length < column + columnOffset) targetRow.push('');
+            targetRow[column - 1 + columnOffset] = value;
+          });
+        });
+      },
+      clearContent() {
+        for (let rowOffset = 0; rowOffset < rowCount; rowOffset++) {
+          for (let columnOffset = 0; columnOffset < columnCount; columnOffset++) {
+            if (workspaceGrid[row - 1 + rowOffset]) {
+              workspaceGrid[row - 1 + rowOffset][column - 1 + columnOffset] = '';
+            }
+          }
+        }
+      },
+      setNumberFormat() {}
+    };
+  }
+};
+let workspaceWriteFailed = false;
+try {
+  backendContext.writeWorkspaceRecord_(workspaceRollbackSheet, 2, {
+    key: 'KEY-NEW',
+    noPR: 'PR-NEW',
+    round: 'R0',
+    dataJson: JSON.stringify({ payload: 'x'.repeat(45001) }),
+    version: 2,
+    updatedBy: buyerA.email,
+    updatedAt: '2026-12-17T00:00:00.000Z'
+  });
+} catch (error) {
+  workspaceWriteFailed = /simulated workspace continuation write failure/.test(String(error.message || error));
+}
+assert(
+  workspaceWriteFailed &&
+    JSON.stringify(workspaceGrid[1]) === JSON.stringify(workspaceOriginalRow),
+  'Failed Workspace continuation write did not restore the exact previous row snapshot.'
+);
+backendContext.ensureWorkspaceChunkColumns_ = originalEnsureWorkspaceChunkColumns;
+console.log('PASS - Workspace continuation write failure restores the previous row snapshot.');
+
+// Runtime rollback: Buyer All Clear must restore earlier rows if a later target-row clear fails.
+const clearHeaders = ['No PR', 'Owner Email', 'Description'];
+const clearOriginalGrid = [
+  clearHeaders,
+  ['PR-A', buyerA.email, 'Buyer A row 1'],
+  ['PR-B', buyerB.email, 'Buyer B row'],
+  ['PR-A2', buyerA.email, 'Buyer A row 2']
+];
+let clearGrid = clearOriginalGrid.map(row => row.slice());
+let failBuyerClearOnce = true;
+const clearRollbackSheet = {
+  getName() { return 'Admin'; },
+  getLastRow() { return clearGrid.length; },
+  getLastColumn() { return clearHeaders.length; },
+  getRange(row, column, rowCount, columnCount) {
+    const read = function () {
+      return Array.from({ length: rowCount }, (_, rowOffset) =>
+        Array.from({ length: columnCount }, (_, columnOffset) =>
+          clearGrid[row - 1 + rowOffset]?.[column - 1 + columnOffset] ?? ''
+        )
+      );
+    };
+    const write = function (values) {
+      values.forEach((line, rowOffset) => {
+        while (clearGrid.length < row + rowOffset) clearGrid.push([]);
+        line.forEach((value, columnOffset) => {
+          const targetRow = clearGrid[row - 1 + rowOffset];
+          while (targetRow.length < column + columnOffset) targetRow.push('');
+          targetRow[column - 1 + columnOffset] = value;
+        });
+      });
+    };
+    return {
+      getDisplayValues() { return read(); },
+      getValues() { return read(); },
+      getFormulas() {
+        return Array.from({ length: rowCount }, () =>
+          Array.from({ length: columnCount }, () => '')
+        );
+      },
+      setValues(values) { write(values); },
+      clearContent() {
+        if (row === 4 && failBuyerClearOnce) {
+          failBuyerClearOnce = false;
+          throw new Error('simulated Buyer All Clear failure');
+        }
+        for (let rowOffset = 0; rowOffset < rowCount; rowOffset++) {
+          for (let columnOffset = 0; columnOffset < columnCount; columnOffset++) {
+            if (clearGrid[row - 1 + rowOffset]) {
+              clearGrid[row - 1 + rowOffset][column - 1 + columnOffset] = '';
+            }
+          }
+        }
+      }
+    };
+  }
+};
+const originalClearDependencies = {
+  getSheetRevision_: backendContext.getSheetRevision_,
+  expectedRevisionConflict_: backendContext.expectedRevisionConflict_,
+  ensureProcurementMetadataColumns_: backendContext.ensureProcurementMetadataColumns_,
+  bumpSheetRevision_: backendContext.bumpSheetRevision_
+};
+let clearRevisionBumps = 0;
+backendContext.getSheetRevision_ = () => 7;
+backendContext.expectedRevisionConflict_ = () => null;
+backendContext.ensureProcurementMetadataColumns_ = () => clearHeaders;
+backendContext.bumpSheetRevision_ = () => {
+  clearRevisionBumps++;
+  return 8;
+};
+let buyerClearFailed = false;
+try {
+  backendContext.clearOwnProcurement_(clearRollbackSheet, buyerA, 7);
+} catch (error) {
+  buyerClearFailed = /simulated Buyer All Clear failure/.test(String(error.message || error));
+}
+backendContext.getSheetRevision_ = originalClearDependencies.getSheetRevision_;
+backendContext.expectedRevisionConflict_ = originalClearDependencies.expectedRevisionConflict_;
+backendContext.ensureProcurementMetadataColumns_ = originalClearDependencies.ensureProcurementMetadataColumns_;
+backendContext.bumpSheetRevision_ = originalClearDependencies.bumpSheetRevision_;
+assert(
+  buyerClearFailed &&
+    JSON.stringify(clearGrid) === JSON.stringify(clearOriginalGrid) &&
+    clearRevisionBumps === 1,
+  'Buyer All Clear did not restore all targeted rows after a later clear failure, or did not retain the refresh revision bump.'
+);
+console.log('PASS - Buyer All Clear restores targeted Buyer rows after a partial clear failure.');
+
 let deletedRowNumber = 0;
 const deleteSheet = {
   getName() { return 'Admin'; },
