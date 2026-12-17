@@ -237,3 +237,10 @@ Only the audit inventory and routing-test expectation are being adjusted in this
 A separate diagnostic, `previewSuperAdminInheritedAccessJson()`, has been added to enumerate ancestor folders for each of the five database spreadsheets. It reports folder owners, visible editor/viewer principals, sharing scope, broad-sharing flags, traversal limits, and access errors. The function is read-only and does not change file or folder permissions.
 
 The diagnostic does not expand Google Group membership and does not fully resolve Shared Drive membership or organization-level policies. Any group principal or inherited folder grant must be reviewed before enforcing a Super Admin-only direct-edit policy. This step does not apply sheet protections or change production permissions.
+
+
+## 12. Read-only Super Admin sheet-protection plan
+
+Added `previewSuperAdminSheetProtectionPlanJson()` to inventory every actual tab in each of the five databases and describe a proposed owner-only sheet protection. The preview includes existing sheet/range protection details and does not mutate any protection. It enumerates actual tabs rather than only the expected-sheet list, so legacy tabs such as CORE/`Contract` are visible in the plan.
+
+The proposal is not an enforcement step. Do not apply protections until the owner has reviewed the output, the web app execution identity is confirmed, and protected-sheet write behavior has been validated in a separate staging copy. No production sheet protection or permission was changed by adding this diagnostic.

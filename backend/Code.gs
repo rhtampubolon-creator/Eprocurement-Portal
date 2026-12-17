@@ -7135,6 +7135,95 @@ function previewSuperAdminInheritedAccessJson() {
   return result;
 }
 
+/**
+ * Read-only plan for owner-only sheet protections across every actual tab.
+ * Includes legacy tabs such as CORE/Contract; no sheet or range is modified.
+ */
+function previewSuperAdminSheetProtectionPlan() {
+  const ownerEmail = directEditSuperAdminEmail_();
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const sheets = spreadsheet.getSheets().map(function (sheet) {
+      const sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+      const rangeProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
+
+      const describeProtection = function (protection) {
+        let editors = [];
+        let domainCanEdit = false;
+        let warningOnly = false;
+        let description = "";
+        try {
+          editors = protection.getEditors().map(function (user) {
+            return String(user.getEmail() || "").trim().toLowerCase();
+          }).filter(Boolean).sort();
+        } catch (error) {
+          editors = ["<unable to read: " + errorMessage_(error) + ">"];
+        }
+        try { domainCanEdit = Boolean(protection.canDomainEdit()); }
+        catch (error) { domainCanEdit = null; }
+        try { warningOnly = Boolean(protection.isWarningOnly()); }
+        catch (error) { warningOnly = null; }
+        try { description = String(protection.getDescription() || ""); }
+        catch (error) { description = ""; }
+        return {
+          description: description,
+          warningOnly: warningOnly,
+          domainCanEdit: domainCanEdit,
+          editors: editors
+        };
+      };
+
+      return {
+        name: sheet.getName(),
+        sheetId: sheet.getSheetId(),
+        hidden: sheet.isSheetHidden(),
+        existingSheetProtectionCount: sheetProtections.length,
+        existingRangeProtectionCount: rangeProtections.length,
+        existingSheetProtections: sheetProtections.map(describeProtection),
+        existingRangeProtections: rangeProtections.map(describeProtection),
+        proposedProtection: {
+          enabled: true,
+          type: "SHEET",
+          warningOnly: false,
+          allowedEditorEmails: [ownerEmail],
+          domainEdit: false,
+          unprotectedRanges: []
+        }
+      };
+    });
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      sheetCount: sheets.length,
+      sheets: sheets
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    requesterEmail: ownerEmail,
+    databaseCount: databases.length,
+    totalSheetCount: databases.reduce(function (total, database) {
+      return total + database.sheetCount;
+    }, 0),
+    databases: databases,
+    warning: "This is a proposed protection plan only. No protection, permission, cell data, Script Properties, or trigger was changed."
+  };
+}
+
+function previewSuperAdminSheetProtectionPlanJson() {
+  const result = previewSuperAdminSheetProtectionPlan();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 function previewSuperAdminDirectEditAccessJson() {
   const result = previewSuperAdminDirectEditAccess();
   Logger.log(JSON.stringify(result, null, 2));
