@@ -244,3 +244,19 @@ The diagnostic does not expand Google Group membership and does not fully resolv
 Added `previewSuperAdminSheetProtectionPlanJson()` to inventory every actual tab in each of the five databases and describe a proposed owner-only sheet protection. The preview includes existing sheet/range protection details and does not mutate any protection. It enumerates actual tabs rather than only the expected-sheet list, so legacy tabs such as CORE/`Contract` are visible in the plan.
 
 The proposal is not an enforcement step. Do not apply protections until the owner has reviewed the output, the web app execution identity is confirmed, and protected-sheet write behavior has been validated in a separate staging copy. No production sheet protection or permission was changed by adding this diagnostic.
+
+
+## 13. Controlled Super Admin sheet-protection apply and rollback
+
+Added an owner-invoked apply operation for the reviewed ten-tab allowlist:
+- CORE: Admin, Contract, Company
+- OPERATION: Procurement Workspace, Vendor Requests, Rebid Requests
+- ACTIVITY: Audit Log, Recent Activity
+- SECURITY: Users
+- AGREEMENT: Agreement Tracker
+
+Before making any protection change, the apply operation re-runs direct-file access, inherited-folder access, and sheet inventory checks; requires the exact five-database/ten-sheet allowlist; rejects unexpected viewers/editors, broad sharing, access errors, unreviewed existing protections, or range protections; and serializes the operation with ScriptLock. It creates non-warning sheet protections with no unprotected ranges and no domain edit, removes any non-owner protection editors, and verifies the result. The operation is idempotent for protections bearing its exact marker. If a later step fails, it removes only protections created during that invocation.
+
+A separate rollback removes only protections bearing the exact managed marker; unrelated/manual protections are not removed. Both public wrappers require ActiveUser to match the verified Apps Script project owner, preventing other website users from invoking the mutating operations when the web app runs as the owner.
+
+Important: this code has only been committed to the feature branch. Neither apply nor rollback has been executed. No production spreadsheet protection, data, sharing permission, Script Property, trigger, or deployment was changed. Google Group membership is not expanded by the existing DriveApp preflight and remains a separate manual access-review limitation.

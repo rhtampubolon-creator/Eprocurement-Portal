@@ -7224,6 +7224,299 @@ function previewSuperAdminSheetProtectionPlanJson() {
   return result;
 }
 
+/* =========================================================
+   SUPER ADMIN SHEET PROTECTION — CONTROLLED APPLY / ROLLBACK
+   - Owner-only direct editing for every approved tab.
+   - Website writes continue through the Apps Script owner execution identity.
+   - Uses a ScriptLock, strict preflight, idempotent marker, verification,
+     and rollback of protections created by this invocation only.
+========================================================= */
+const SUPER_ADMIN_SHEET_PROTECTION_MARKER_ = "EProcurement: Super Admin Only";
+
+function superAdminProtectionExpectedSheets_() {
+  return {
+    CORE: ["Admin", "Contract", "Company"],
+    OPERATION: ["Procurement Workspace", "Vendor Requests", "Rebid Requests"],
+    ACTIVITY: ["Audit Log", "Recent Activity"],
+    SECURITY: ["Users"],
+    AGREEMENT: ["Agreement Tracker"]
+  };
+}
+
+function superAdminProtectionAssertOwnerInvocation_() {
+  const ownerEmail = directEditSuperAdminEmail_();
+  const activeEmail = String(Session.getActiveUser().getEmail() || "")
+    .trim()
+    .toLowerCase();
+  if (!activeEmail || activeEmail !== ownerEmail) {
+    throw new Error("Proteksi hanya boleh dijalankan langsung oleh pemilik project melalui Apps Script Editor. Identitas ActiveUser tidak cocok atau tidak tersedia.");
+  }
+  return ownerEmail;
+}
+
+function superAdminProtectionAssertPreflight_(ownerEmail) {
+  const expected = superAdminProtectionExpectedSheets_();
+  const expectedGroups = Object.keys(expected).sort();
+  const direct = previewSuperAdminDirectEditAccess();
+  if (!direct.success || direct.databaseCount !== expectedGroups.length) {
+    throw new Error("Direct-access preflight gagal atau jumlah database tidak sesuai.");
+  }
+
+  direct.databases.forEach(function (database) {
+    if (database.ownerEmail !== ownerEmail ||
+        database.nonSuperAdminEditors.length ||
+        database.fileViewers.length ||
+        database.broadSharing ||
+        database.broadEditSharing ||
+        database.missingExpectedSheets.length ||
+        database.accessErrors.length ||
+        database.sharingAccess !== "PRIVATE") {
+      throw new Error("Direct-access preflight tidak memenuhi syarat pada database " + database.group + ". Tidak ada proteksi yang diterapkan.");
+    }
+  });
+
+  const inherited = previewSuperAdminInheritedAccess();
+  if (!inherited.success || inherited.databaseCount !== expectedGroups.length) {
+    throw new Error("Inherited-access preflight gagal atau jumlah database tidak sesuai.");
+  }
+  inherited.databases.forEach(function (database) {
+    if (database.traversalTruncated || database.accessErrors.length) {
+      throw new Error("Pemeriksaan folder tidak lengkap pada database " + database.group + ".");
+    }
+    database.parentFolders.forEach(function (folder) {
+      if (folder.ownerEmail !== ownerEmail ||
+          folder.nonSuperAdminEditors.length ||
+          folder.folderViewers.length ||
+          folder.broadSharing ||
+          folder.broadEditSharing ||
+          folder.accessErrors.length ||
+          folder.sharingAccess !== "PRIVATE") {
+        throw new Error("Akses folder belum memenuhi syarat pada database " + database.group + ", folder " + folder.folderName + ".");
+      }
+    });
+  });
+
+  const plan = previewSuperAdminSheetProtectionPlan();
+  if (!plan.success || plan.databaseCount !== expectedGroups.length) {
+    throw new Error("Sheet-protection preview gagal atau jumlah database tidak sesuai.");
+  }
+
+  const seenGroups = [];
+  let actualSheetCount = 0;
+  plan.databases.forEach(function (database) {
+    seenGroups.push(database.group);
+    const expectedNames = expected[database.group];
+    if (!expectedNames) throw new Error("Database tidak dikenal dalam protection allowlist: " + database.group);
+    const actualNames = database.sheets.map(function (sheet) { return sheet.name; }).sort();
+    if (actualNames.join("|") !== expectedNames.slice().sort().join("|")) {
+      throw new Error("Struktur sheet berubah pada database " + database.group + ". Expected: " + expectedNames.join(", ") + "; actual: " + actualNames.join(", "));
+    }
+    database.sheets.forEach(function (sheet) {
+      if (sheet.existingRangeProtectionCount !== 0) {
+        throw new Error("Range protection ditemukan pada " + database.group + "/" + sheet.name + ". Perlu audit manual sebelum melanjutkan.");
+      }
+      if (sheet.existingSheetProtectionCount > 1) {
+        throw new Error("Lebih dari satu sheet protection ditemukan pada " + database.group + "/" + sheet.name + ".");
+      }
+      if (sheet.existingSheetProtectionCount === 1) {
+        const existing = sheet.existingSheetProtections[0];
+        if (existing.description !== SUPER_ADMIN_SHEET_PROTECTION_MARKER_ ||
+            existing.warningOnly !== false ||
+            existing.domainCanEdit !== false ||
+            existing.editors.some(function (email) { return email !== ownerEmail; })) {
+          throw new Error("Sheet protection yang sudah ada bukan proteksi terkelola yang sesuai pada " + database.group + "/" + sheet.name + ".");
+        }
+      }
+      actualSheetCount++;
+    });
+  });
+  if (seenGroups.sort().join("|") !== expectedGroups.join("|") || actualSheetCount !== 10) {
+    throw new Error("Jumlah atau identitas database/sheet tidak sesuai allowlist. Expected 10 sheet, actual " + actualSheetCount + ".");
+  }
+
+  return {
+    databaseCount: plan.databaseCount,
+    totalSheetCount: actualSheetCount,
+    environment: APP_ENV,
+    directAccessChecked: true,
+    inheritedAccessChecked: true,
+    protectionPlanChecked: true
+  };
+}
+
+function superAdminProtectionVerify_(sheet, ownerEmail) {
+  const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+  const managed = protections.filter(function (protection) {
+    return protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_;
+  });
+  if (managed.length !== 1 || protections.length !== 1) {
+    throw new Error("Proteksi terkelola tidak ditemukan secara unik pada sheet " + sheet.getName() + ".");
+  }
+  const protection = managed[0];
+  const unexpectedEditors = protection.getEditors().map(function (user) {
+    return String(user.getEmail() || "").trim().toLowerCase();
+  }).filter(function (email) {
+    return email && email !== ownerEmail;
+  });
+  if (protection.isWarningOnly() ||
+      protection.canDomainEdit() ||
+      protection.getUnprotectedRanges().length ||
+      unexpectedEditors.length) {
+    throw new Error("Verifikasi owner-only gagal pada sheet " + sheet.getName() + ".");
+  }
+  return true;
+}
+
+/**
+ * Apply owner-only protection to the approved 10 production tabs.
+ * Call from Apps Script Editor while signed in as the project owner.
+ * This function does not edit cell values, spreadsheet sharing, Script
+ * Properties, or triggers. Only protections created in this invocation
+ * are removed if any later step fails.
+ */
+function applySuperAdminSheetProtections_() {
+  const ownerEmail = superAdminProtectionAssertOwnerInvocation_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  const created = [];
+  let readiness;
+  try {
+    readiness = superAdminProtectionAssertPreflight_(ownerEmail);
+    const expected = superAdminProtectionExpectedSheets_();
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        if (!sheet) throw new Error("Sheet tidak ditemukan saat apply: " + group + "/" + sheetName);
+        const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+        const managed = protections.filter(function (protection) {
+          return protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_;
+        });
+        if (managed.length === 1 && protections.length === 1) {
+          superAdminProtectionVerify_(sheet, ownerEmail);
+          return;
+        }
+        if (protections.length) {
+          throw new Error("Proteksi non-terkelola ditemukan pada " + group + "/" + sheetName + ". Operasi dihentikan tanpa mengubah proteksi tersebut.");
+        }
+
+        const protection = sheet.protect();
+        created.push({ group: group, sheetName: sheetName, protection: protection });
+        protection.setDescription(SUPER_ADMIN_SHEET_PROTECTION_MARKER_);
+        protection.setWarningOnly(false);
+        if (protection.canDomainEdit()) protection.setDomainEdit(false);
+        protection.setUnprotectedRanges([]);
+        const removableEditors = protection.getEditors().filter(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase() !== ownerEmail;
+        });
+        if (removableEditors.length) protection.removeEditors(removableEditors);
+        superAdminProtectionVerify_(sheet, ownerEmail);
+      });
+    });
+    SpreadsheetApp.flush();
+
+    let verifiedSheetCount = 0;
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        superAdminProtectionVerify_(sheet, ownerEmail);
+        verifiedSheetCount++;
+      });
+    });
+    if (verifiedSheetCount !== 10) throw new Error("Verifikasi akhir tidak mencakup tepat 10 sheet.");
+
+    return {
+      success: true,
+      changesApplied: created.length > 0,
+      environment: APP_ENV,
+      requesterEmail: ownerEmail,
+      databaseCount: readiness.databaseCount,
+      totalSheetCount: verifiedSheetCount,
+      protectionsCreated: created.length,
+      protectionsAlreadyPresent: verifiedSheetCount - created.length,
+      verified: true,
+      message: "Proteksi Super Admin berhasil diterapkan dan diverifikasi."
+    };
+  } catch (error) {
+    const rollbackErrors = [];
+    for (let index = created.length - 1; index >= 0; index--) {
+      try { created[index].protection.remove(); }
+      catch (rollbackError) {
+        rollbackErrors.push(created[index].group + "/" + created[index].sheetName + ": " + errorMessage_(rollbackError));
+      }
+    }
+    SpreadsheetApp.flush();
+    throw new Error(
+      "Penerapan proteksi gagal: " + errorMessage_(error) +
+      ". Proteksi baru yang berhasil dibuat telah di-rollback. " +
+      (rollbackErrors.length ? "Rollback errors: " + rollbackErrors.join(" | ") : "Rollback proteksi baru selesai.")
+    );
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+/**
+ * Public editor wrapper. ActiveUser must be the Apps Script project owner,
+ * so other signed-in website users cannot invoke the mutating helper.
+ */
+function applySuperAdminSheetProtections() {
+  superAdminProtectionAssertOwnerInvocation_();
+  return applySuperAdminSheetProtections_();
+}
+
+/**
+ * Roll back only sheet protections carrying this module's exact marker.
+ * Existing/manual protections with any other description are never removed.
+ */
+function rollbackSuperAdminSheetProtections_() {
+  const ownerEmail = superAdminProtectionAssertOwnerInvocation_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  const removed = [];
+  const errors = [];
+  try {
+    const expected = superAdminProtectionExpectedSheets_();
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        if (!sheet) throw new Error("Sheet tidak ditemukan saat rollback: " + group + "/" + sheetName);
+        const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+        protections.forEach(function (protection) {
+          if (protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_) {
+            try {
+              protection.remove();
+              removed.push(group + "/" + sheetName);
+            } catch (error) {
+              errors.push(group + "/" + sheetName + ": " + errorMessage_(error));
+            }
+          }
+        });
+      });
+    });
+    SpreadsheetApp.flush();
+    if (errors.length) throw new Error("Sebagian rollback gagal: " + errors.join(" | "));
+    return {
+      success: true,
+      changesApplied: removed.length > 0,
+      environment: APP_ENV,
+      requesterEmail: ownerEmail,
+      protectionsRemoved: removed.length,
+      removedSheets: removed,
+      message: "Hanya proteksi dengan marker Super Admin yang dihapus."
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function rollbackSuperAdminSheetProtections() {
+  superAdminProtectionAssertOwnerInvocation_();
+  return rollbackSuperAdminSheetProtections_();
+}
+
 function previewSuperAdminDirectEditAccessJson() {
   const result = previewSuperAdminDirectEditAccess();
   Logger.log(JSON.stringify(result, null, 2));
