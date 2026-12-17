@@ -1081,6 +1081,10 @@ lucide.createIcons();
 
         cleanEmptyRows();
 
+        if (lastSheetRevision == null || !Number.isSafeInteger(Number(lastSheetRevision)) || Number(lastSheetRevision) < 0) {
+          throw new Error("Revision Contract belum tersedia. Muat ulang data sebelum menyimpan.");
+        }
+
         const actor = contractActorEmail();
         const now = new Date().toISOString();
         const rowsForSheet = contractData.map(r => {

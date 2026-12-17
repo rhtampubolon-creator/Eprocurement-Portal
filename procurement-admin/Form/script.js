@@ -2721,7 +2721,8 @@ async function uploadExtendedRebidBackup() {
             reason,
             fileId: uploadResult.fileId,
             fileUrl: uploadResult.fileUrl,
-            fileName: uploadResult.fileName || fileName
+            fileName: uploadResult.fileName || fileName,
+            expectedVersion: Number(extendedRebidRequest?.version || 0)
         });
 
         extendedRebidRequest = {

@@ -69,11 +69,21 @@ function requiredScriptProperty_(name) {
 
 const APP_ENV = scriptProperty_("APP_ENV", "PRODUCTION").toUpperCase();
 
+function environmentScriptProperty_(name, fallbackValue) {
+  if (APP_ENV === "STAGING") {
+    return requiredScriptProperty_("STAGING_" + name);
+  }
+  return scriptProperty_(name, fallbackValue);
+}
+
 
 // Production hardening. Jalankan setupProductionSecurity_() satu kali dari
 // Apps Script editor sebelum deployment production. Secret tidak dikembalikan
 // ke frontend dan hanya disimpan pada Script Properties.
 function setupProductionSecurity_() {
+  if (APP_ENV === "STAGING") {
+    throw new Error("Jangan jalankan setupProductionSecurity_ pada project STAGING.");
+  }
   const props = PropertiesService.getScriptProperties();
   props.setProperty("APP_ENV", "PRODUCTION");
   props.setProperty("ROLE_ENFORCEMENT_ENABLED", "true");
@@ -122,36 +132,38 @@ function productionSecurityStatus_() {
 // Database EProcurement. Agreement Tracker memiliki spreadsheet terpisah dari Core Master.
 // Nilai di bawah adalah default dari file yang diberikan pengguna dan tetap dapat dioverride melalui Script Properties.
 // SPREADSHEET_ID lama dipertahankan sebagai fallback kompatibilitas.
-const LEGACY_SPREADSHEET_ID = scriptProperty_("SPREADSHEET_ID", "");
-const CORE_SPREADSHEET_ID = scriptProperty_(
+const LEGACY_SPREADSHEET_ID = APP_ENV === "STAGING"
+  ? ""
+  : scriptProperty_("SPREADSHEET_ID", "");
+const CORE_SPREADSHEET_ID = environmentScriptProperty_(
   "CORE_SPREADSHEET_ID",
   LEGACY_SPREADSHEET_ID || "1vZPcwjbkw0SORY7jAb5exmErIs5rp-uatYugxMXwt3A"
 );
-const OPERATION_SPREADSHEET_ID = scriptProperty_(
+const OPERATION_SPREADSHEET_ID = environmentScriptProperty_(
   "OPERATION_SPREADSHEET_ID",
   "12nzZY-xDRsmUHfsT6ksrS_X-v4AnU4bkXuQxoVWsQeU"
 );
-const ACTIVITY_SPREADSHEET_ID = scriptProperty_(
+const ACTIVITY_SPREADSHEET_ID = environmentScriptProperty_(
   "ACTIVITY_SPREADSHEET_ID",
   "1vnmkotagO3gtCj1IqoZz5GbPB_BEKZ1Y3RZQ37IuL9Q"
 );
-const SECURITY_SPREADSHEET_ID = scriptProperty_(
+const SECURITY_SPREADSHEET_ID = environmentScriptProperty_(
   "SECURITY_SPREADSHEET_ID",
   "1xvDtGoluXyKJu3k9VFhw-7vPva7HeXq6KF5avwYeCvM"
 );
-const AGREEMENT_TRACKER_SPREADSHEET_ID = scriptProperty_(
+const AGREEMENT_TRACKER_SPREADSHEET_ID = environmentScriptProperty_(
   "AGREEMENT_TRACKER_SPREADSHEET_ID",
   "1mt8IVTkDlrRB9Z6AaB3BfO1yTzVZEkOe3alqsn14QHI"
 );
 
 // Alias lama untuk status/diagnostik yang masih membaca SPREADSHEET_ID.
 const SPREADSHEET_ID = CORE_SPREADSHEET_ID;
-const PROCUREMENT_ROOT_FOLDER_ID = scriptProperty_("PROCUREMENT_ROOT_FOLDER_ID", "");
-const MULTIPLE_EMAIL_TC_FOLDER_ID = scriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", "");
+const PROCUREMENT_ROOT_FOLDER_ID = environmentScriptProperty_("PROCUREMENT_ROOT_FOLDER_ID", "");
+const MULTIPLE_EMAIL_TC_FOLDER_ID = environmentScriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", "");
 
 // Folder master permanen untuk template dokumen Procurement.
 // Template di folder ini hanya dibaca. File aslinya tidak diubah atau ditimpa.
-const MASTER_TEMPLATE_FOLDER_ID = scriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "");
+const MASTER_TEMPLATE_FOLDER_ID = environmentScriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "");
 const MASTER_TEMPLATE_DEFINITIONS = {
   BIDDERLIST: {
     aliases: ["Bidderlist.xlsx", "BidderList.xlsx"],
@@ -249,7 +261,7 @@ const VENDOR_REQUEST_HEADERS = [
   "Request ID", "Company Name", "PIC Name", "Vendor Email", "Vendor Contact",
   "Category", "Reason", "Priority", "Status", "Buyer Email", "Buyer Name",
   "Created At", "Updated At", "Assigned Admin", "Admin Note", "Buyer Note",
-  "Processed By", "Notification Read At"
+  "Processed By", "Notification Read At", "Version"
 ];
 
 function ensureVendorRequestsSheet_() {
@@ -259,7 +271,39 @@ function ensureVendorRequestsSheet_() {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, VENDOR_REQUEST_HEADERS.length).setValues([VENDOR_REQUEST_HEADERS]);
     sheet.setFrozenRows(1);
+    return sheet;
   }
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  const map = userHeaderMap_(headers);
+  let changed = false;
+  if (map.version == null || map.version < 0) {
+    headers.push("Version");
+    sheet.getRange(1, headers.length).setValue("Version");
+    changed = true;
+  }
+  const refreshed = userHeaderMap_(headers), lastRow = sheet.getLastRow();
+  if (lastRow >= 2 && refreshed.requestid >= 0 && refreshed.version >= 0) {
+    const count = lastRow - 1;
+    const ids = sheet.getRange(2, refreshed.requestid + 1, count, 1).getDisplayValues();
+    const range = sheet.getRange(2, refreshed.version + 1, count, 1);
+    const versions = range.getValues();
+    let updated = false;
+    for (let i = 0; i < count; i++) {
+      const exists = String(ids[i][0] || "").trim() !== "";
+      const current = Number(versions[i][0]);
+      if (exists && (!Number.isSafeInteger(current) || current < 1)) {
+        versions[i][0] = 1;
+        updated = true;
+      } else if (!exists) versions[i][0] = "";
+    }
+    if (updated) {
+      range.setValues(versions);
+      try { range.setNumberFormat("0"); } catch (ignore) {}
+      changed = true;
+    }
+  }
+  if (changed) bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
   return sheet;
 }
 
@@ -281,33 +325,41 @@ function vendorRequestObject_(headers, row) {
     reason:value("reason"), priority:value("priority"), status:value("status"), buyerEmail:value("buyeremail"),
     buyerName:value("buyername"), createdAt:value("createdat"), updatedAt:value("updatedat"),
     assignedAdmin:value("assignedadmin"), adminNote:value("adminnote"), buyerNote:value("buyernote"),
-    processedBy:value("processedby"), notificationReadAt:value("notificationreadat")
+    processedBy:value("processedby"), notificationReadAt:value("notificationreadat"),
+    version:Number(value("version")) || 0
   };
 }
 
 function createVendorRequest_(body) {
   const buyer = requireVendorRequestUser_(["BUYER"]);
-  const companyName=String(body.companyName||"").trim(), picName=String(body.picName||"").trim();
-  const vendorEmail=String(body.vendorEmail||"").trim().toLowerCase(), vendorContact=String(body.vendorContact||"").trim();
-  if(companyName.length<3) throw new Error("Nama perusahaan minimal 3 karakter.");
-  if(picName.length<3) throw new Error("Nama PIC minimal 3 karakter.");
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(vendorEmail)) throw new Error("Email vendor tidak valid.");
-  if(vendorContact.length<8) throw new Error("Nomor kontak vendor tidak valid.");
-  const sheet=ensureVendorRequestsSheet_(), headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0];
-  const map=userHeaderMap_(headers), row=new Array(headers.length).fill("");
-  const set=function(key,val){ if(map[key]>=0) row[map[key]]=val; };
-  set("requestid","VR-"+Utilities.getUuid()); set("companyname",companyName); set("picname",picName);
-  set("vendoremail",vendorEmail); set("vendorcontact",vendorContact); set("category",String(body.category||"").trim());
-  set("reason",String(body.reason||"").trim()); set("priority",String(body.priority||"NORMAL").trim().toUpperCase());
-  set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date());
-  sheet.appendRow(sanitizeSpreadsheetRow_(row));
-  return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid]};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const companyName=String(body.companyName||"").trim(), picName=String(body.picName||"").trim();
+    const vendorEmail=String(body.vendorEmail||"").trim().toLowerCase(), vendorContact=String(body.vendorContact||"").trim();
+    if(companyName.length<3) throw new Error("Nama perusahaan minimal 3 karakter.");
+    if(picName.length<3) throw new Error("Nama PIC minimal 3 karakter.");
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(vendorEmail)) throw new Error("Email vendor tidak valid.");
+    if(vendorContact.length<8) throw new Error("Nomor kontak vendor tidak valid.");
+    const sheet=ensureVendorRequestsSheet_(), headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0];
+    const map=userHeaderMap_(headers), row=new Array(headers.length).fill("");
+    const set=function(key,val){ if(map[key]>=0) row[map[key]]=val; };
+    set("requestid","VR-"+Utilities.getUuid()); set("companyname",companyName); set("picname",picName);
+    set("vendoremail",vendorEmail); set("vendorcontact",vendorContact); set("category",String(body.category||"").trim());
+    set("reason",String(body.reason||"").trim()); set("priority",String(body.priority||"NORMAL").trim().toUpperCase());
+    set("status","PENDING REVIEW"); set("buyeremail",buyer.email); set("buyername",buyer.name); set("createdat",new Date()); set("updatedat",new Date()); set("version",1);
+    sheet.appendRow(sanitizeSpreadsheetRow_(row));
+    const revision = bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return {success:true,message:"Permintaan penambahan vendor berhasil dikirim.",requestId:row[map.requestid],version:1,revision:revision};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function listVendorRequests_() {
   const profile=requireVendorRequestUser_(["BUYER","PROCUREMENT_ADMIN","SUPER_ADMIN","USER"]), role=normalizeRole_(profile.role);
   const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues();
-  if(values.length<2) return {success:true,requests:[],unreadCount:0};
+  if(values.length<2) return {success:true,requests:[],unreadCount:0,revision:getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME)};
   const requests=[];
   for(let r=1;r<values.length;r++) {
     const item=vendorRequestObject_(values[0],values[r]);
@@ -315,47 +367,101 @@ function listVendorRequests_() {
     requests.push(item);
   }
   const unreadCount=role==="BUYER" ? requests.filter(function(item){return item.updatedAt && !item.notificationReadAt && item.status!=="PENDING REVIEW";}).length : requests.filter(function(item){return item.status==="PENDING REVIEW";}).length;
-  return {success:true,requests:requests.reverse(),unreadCount:unreadCount};
+  return {success:true,requests:requests.reverse(),unreadCount:unreadCount,revision:getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME)};
 }
 
 function updateVendorRequest_(body) {
   const admin=requireVendorRequestUser_(["PROCUREMENT_ADMIN","SUPER_ADMIN"]);
-  const allowed=["IN REVIEW","NEED BUYER INFO","INVITATION SENT","WAITING VENDOR DATA","UNDER VERIFICATION","APPROVED","REJECTED","ACTIVE"];
-  const status=String(body.status||"").trim().toUpperCase(), requestId=String(body.requestId||"").trim();
-  if(allowed.indexOf(status)<0) throw new Error("Status permintaan tidak valid.");
-  const sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
-  let rowNumber=0; for(let r=1;r<values.length;r++) if(String(values[r][map.requestid]||"").trim()===requestId){rowNumber=r+1;break;}
-  if(!rowNumber) throw new Error("Permintaan vendor tidak ditemukan.");
-  const set=function(key,val){if(map[key]>=0) sheet.getRange(rowNumber,map[key]+1).setValue(sanitizeSpreadsheetCell_(val));};
-  if(status==="ACTIVE") activateVendorFromRequest_(values[0], values[rowNumber-1]);
-  set("status",status); set("adminnote",String(body.adminNote||"").trim()); set("assignedadmin",String(body.assignedAdmin||admin.email||admin.name).trim());
-  set("processedby",admin.email||admin.name); set("updatedat",new Date()); set("notificationreadat","");
-  return {success:true,message:"Status permintaan vendor berhasil diperbarui."};
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const allowed=["IN REVIEW","NEED BUYER INFO","INVITATION SENT","WAITING VENDOR DATA","UNDER VERIFICATION","APPROVED","REJECTED","ACTIVE"];
+    const status=String(body.status||"").trim().toUpperCase(), requestId=String(body.requestId||"").trim();
+    if(!requestId) throw new Error("Request ID wajib diisi.");
+    if(allowed.indexOf(status)<0) throw new Error("Status permintaan tidak valid.");
+    const sheet=ensureVendorRequestsSheet_();
+    const values=sheet.getDataRange().getDisplayValues(), map=userHeaderMap_(values[0]);
+    if(map.requestid<0 || map.status<0 || map.version<0) throw new Error("Struktur kolom Vendor Requests tidak lengkap.");
+    const matches=[];
+    for(let i=1;i<values.length;i++) if(String(values[i][map.requestid]||"").trim()===requestId) matches.push(i+1);
+    if(matches.length>1) throw new Error("Request ID duplikat ditemukan. Update dibatalkan.");
+    if(!matches.length) throw new Error("Permintaan vendor tidak ditemukan.");
+    const rowNumber=matches[0], displayRow=values[rowNumber-1], currentVersion=Number(displayRow[map.version]||0);
+    const conflict=expectedVersionConflict_(body.expectedVersion,currentVersion,"Vendor Request",displayRow[map.processedby]||"",displayRow[map.updatedat]||"");
+    if(conflict) return conflict;
+    const currentStatus=String(displayRow[map.status]||"").trim().toUpperCase();
+    if(currentStatus==="ACTIVE" && status!=="ACTIVE") throw new Error("Vendor yang sudah ACTIVE tidak dapat dikembalikan ke tahap permintaan. Kelola statusnya melalui Vendor Management.");
+    if(status==="ACTIVE" && currentStatus!=="APPROVED" && currentStatus!=="ACTIVE") throw new Error("Vendor hanya dapat diaktifkan setelah permintaan berstatus APPROVED.");
+    if(status==="ACTIVE" && currentStatus==="APPROVED") activateVendorFromRequest_(values[0],displayRow);
+
+    const row=sheet.getRange(rowNumber,1,1,values[0].length).getValues()[0];
+    row[map.status]=sanitizeSpreadsheetCell_(status);
+    row[map.adminnote]=sanitizeSpreadsheetCell_(String(body.adminNote||"").trim());
+    row[map.assignedadmin]=sanitizeSpreadsheetCell_(String(body.assignedAdmin||admin.email||admin.name).trim());
+    row[map.processedby]=sanitizeSpreadsheetCell_(admin.email||admin.name);
+    row[map.updatedat]=new Date();
+    row[map.notificationreadat]="";
+    row[map.version]=currentVersion+1;
+    sheet.getRange(rowNumber,1,1,row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    const revision=bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return {success:true,message:"Status permintaan vendor berhasil diperbarui.",version:currentVersion+1,revision:revision};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function activateVendorFromRequest_(requestHeaders, requestRow) {
   const request=vendorRequestObject_(requestHeaders,requestRow);
   const sheet=getSpreadsheet_(DEFAULT_COMPANY_SHEET_NAME).getSheetByName(DEFAULT_COMPANY_SHEET_NAME);
   if(!sheet) throw new Error("Sheet Company belum tersedia.");
+  ensureCompanyVersionColumn_(sheet);
   const headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getDisplayValues()[0], map=userHeaderMap_(headers);
   const values=sheet.getLastRow()>1?sheet.getRange(2,1,sheet.getLastRow()-1,sheet.getLastColumn()).getDisplayValues():[];
   const companyKey=String(request.companyName||"").trim().toLowerCase(), emailKey=String(request.vendorEmail||"").trim().toLowerCase();
   for(let i=0;i<values.length;i++) {
     const existingCompany=map.companyname>=0?String(values[i][map.companyname]||"").trim().toLowerCase():"";
     const existingEmail=map.email>=0?String(values[i][map.email]||"").trim().toLowerCase():"";
-    if((companyKey&&existingCompany===companyKey)||(emailKey&&existingEmail===emailKey)) throw new Error("Vendor sudah terdaftar di Vendor Management.");
+    const sameCompany=Boolean(companyKey && existingCompany===companyKey);
+    const sameEmail=Boolean(emailKey && existingEmail===emailKey);
+    if(sameCompany && sameEmail) return {success:true,alreadyExists:true,message:"Vendor sudah terdaftar; aktivasi tidak membuat duplikat."};
+    if(sameCompany || sameEmail) throw new Error("Nama perusahaan atau email vendor sudah digunakan oleh vendor lain.");
   }
   const row=new Array(headers.length).fill(""); const set=function(key,val){if(map[key]>=0)row[map[key]]=val;};
   set("companyname",request.companyName); set("email",request.vendorEmail); set("customercontact",request.picName);
-  set("companyphone",request.vendorContact); set("corebusiness",request.category); set("statusregister","REGISTERED"); set("companystatus","ACTIVE");
+  set("companyphone",request.vendorContact); set("corebusiness",request.category); set("statusregister","REGISTERED"); set("companystatus","ACTIVE"); set("version",1);
   sheet.appendRow(sanitizeSpreadsheetRow_(row));
+  const revision=bumpSheetRevision_(DEFAULT_COMPANY_SHEET_NAME);
+  return {success:true,created:true,version:1,revision:revision};
 }
 
 function markVendorNotificationsRead_() {
-  const buyer=requireVendorRequestUser_(["BUYER"]), sheet=ensureVendorRequestsSheet_(), values=sheet.getDataRange().getDisplayValues();
-  if(values.length<2) return {success:true}; const map=userHeaderMap_(values[0]);
-  for(let r=1;r<values.length;r++) if(String(values[r][map.buyeremail]||"").trim().toLowerCase()===buyer.email.toLowerCase() && String(values[r][map.status]||"").trim()!=="PENDING REVIEW") sheet.getRange(r+1,map.notificationreadat+1).setValue(new Date());
-  return {success:true};
+  const buyer = requireVendorRequestUser_(["BUYER"]);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = ensureVendorRequestsSheet_(), range = sheet.getDataRange();
+    const values = range.getValues(), headers = range.getDisplayValues()[0] || [];
+    if (values.length < 2) return { success: true };
+    const map = userHeaderMap_(headers);
+    if (map.version < 0 || map.notificationreadat < 0) throw new Error("Struktur Version atau Notification Read At Vendor Requests tidak lengkap.");
+    const now = new Date();
+    let changed = false;
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      const owner = String(row[map.buyeremail] || "").trim().toLowerCase();
+      const status = String(row[map.status] || "").trim().toUpperCase();
+      if (owner === buyer.email.toLowerCase() && status !== "PENDING REVIEW" && !row[map.notificationreadat]) {
+        row[map.notificationreadat] = now;
+        row[map.version] = (Number(row[map.version]) || 1) + 1;
+        sheet.getRange(i + 1, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+        changed = true;
+      }
+    }
+    const revision = changed ? bumpSheetRevision_(VENDOR_REQUESTS_SHEET_NAME) : getSheetRevision_(VENDOR_REQUESTS_SHEET_NAME);
+    return { success: true, revision: revision };
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function ensureUsersSheet_() {
@@ -573,17 +679,37 @@ function listPendingUsers_() {
   return {success:true,users:users};
 }
 function reviewPendingUser_(body) {
-  const admin=requireSuperAdmin_(), email=String(body.email||"").trim().toLowerCase(), decision=String(body.decision||"").trim().toUpperCase(), role=normalizeRole_(body.role||"BUYER");
-  if(!email) throw new Error("Email pengguna wajib diisi.");
-  if(["APPROVE","REJECT"].indexOf(decision)<0) throw new Error("Keputusan approval tidak valid.");
-  if(decision==="APPROVE" && ["SUPER_ADMIN","PROCUREMENT_ADMIN","BUYER","CONTRACT","USER","VENDOR"].indexOf(role)<0) throw new Error("Role pengguna tidak valid.");
-  const record=userRecordByEmail_(email); if(!record) throw new Error("Pengguna tidak ditemukan.");
-  if(String(record.values[record.map.status]||"").trim().toUpperCase()!=="PENDING") throw new Error("Pendaftaran ini sudah diproses.");
-  const set=function(key,value){if(record.map[key]>=0) record.sheet.getRange(record.row,record.map[key]+1).setValue(sanitizeSpreadsheetCell_(value));};
-  if(decision==="APPROVE") { set("role",role); set("companyid",String(body.companyId||((role==="BUYER"||role==="USER")?"INTERNAL":"")).trim()); set("status","APPROVED"); set("active",true); }
-  else { set("role",""); set("companyid",""); set("status","REJECTED"); set("active",false); }
-  set("approvedat",new Date()); set("approvedby",admin.email||admin.name||"SUPER_ADMIN");
-  return {success:true,message:decision==="APPROVE"?"Akun berhasil disetujui.":"Pendaftaran berhasil ditolak."};
+  const admin=requireSuperAdmin_();
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const email=String(body.email||"").trim().toLowerCase();
+    const decision=String(body.decision||"").trim().toUpperCase();
+    const role=normalizeRole_(body.role||"BUYER");
+    if(!email) throw new Error("Email pengguna wajib diisi.");
+    if(["APPROVE","REJECT"].indexOf(decision)<0) throw new Error("Keputusan approval tidak valid.");
+    if(decision==="APPROVE" && ["SUPER_ADMIN","PROCUREMENT_ADMIN","BUYER","CONTRACT","USER","VENDOR"].indexOf(role)<0) throw new Error("Role pengguna tidak valid.");
+    const record=userRecordByEmail_(email);
+    if(!record) throw new Error("Pengguna tidak ditemukan.");
+    if(String(record.values[record.map.status]||"").trim().toUpperCase()!=="PENDING") throw new Error("Pendaftaran ini sudah diproses.");
+    const set=function(key,value){if(record.map[key]>=0) record.sheet.getRange(record.row,record.map[key]+1).setValue(sanitizeSpreadsheetCell_(value));};
+    if(decision==="APPROVE") {
+      set("role",role);
+      set("companyid",String(body.companyId||((role==="BUYER"||role==="USER")?"INTERNAL":"")).trim());
+      set("status","APPROVED");
+      set("active",true);
+    } else {
+      set("role","");
+      set("companyid","");
+      set("status","REJECTED");
+      set("active",false);
+    }
+    set("approvedat",new Date());
+    set("approvedby",admin.email||admin.name||"SUPER_ADMIN");
+    return {success:true,message:decision==="APPROVE"?"Akun berhasil disetujui.":"Pendaftaran berhasil ditolak."};
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
 }
 
 function getCurrentUserProfile_() {
@@ -749,11 +875,7 @@ function assertAllowedClientSheet_(sheetName) {
 
 function actionNeedsScriptLock_(action, body) {
   const readOnlyActions = [
-    "getFolderStructure",
-    "GET_PROCUREMENT_DOCUMENTS",
-    "LIST_PROCUREMENT_FILES",
-    "LOOKUP_ITEM_NUMBER",
-    "MIGRATE_PROCUREMENT_IDENTIFIERS"
+    "LOOKUP_ITEM_NUMBER"
   ];
   if (readOnlyActions.indexOf(String(action || "").trim()) >= 0) return false;
   return Boolean(action || (body && body.sheet && Array.isArray(body.rows)));
@@ -761,7 +883,7 @@ function actionNeedsScriptLock_(action, body) {
 
 // Referensi historis Item Number untuk RFQ (read-only lookup).
 // Spreadsheet sumber tidak diubah oleh E-Procurement.
-const ITEM_REFERENCE_SPREADSHEET_ID = scriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID", "");
+const ITEM_REFERENCE_SPREADSHEET_ID = environmentScriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID", "");
 const ITEM_REFERENCE_PREFERRED_SHEETS = ["Report", "List of WS"];
 const ITEM_REFERENCE_REPORT_GID = 1701097814;
 const ITEM_REFERENCE_LIST_WS_GID = 0;
@@ -769,9 +891,12 @@ const ITEM_REFERENCE_LIST_WS_GID = 0;
 // DEVELOPMENT tetap dapat dipakai oleh admin untuk stabilisasi.
 // STAGING/PRODUCTION sebaiknya mengaktifkan ROLE_ENFORCEMENT_ENABLED.
 const MULTI_USER_FOUNDATION_ENABLED = true;
-const ROLE_ENFORCEMENT_ENABLED = APP_ENV === "PRODUCTION"
+const ROLE_ENFORCEMENT_ENABLED = APP_ENV === "PRODUCTION" || APP_ENV === "STAGING"
   ? true
   : scriptBooleanProperty_("ROLE_ENFORCEMENT_ENABLED", true);
+
+// Konfigurasi STAGING harus fail-closed dan tidak boleh fallback ke database produksi.
+const STAGING_ENVIRONMENT_VALIDATION = validateStagingEnvironment_();
 
 const DEVELOPMENT_ADMIN_EMAILS = scriptProperty_(
   "DEVELOPMENT_ADMIN_EMAILS",
@@ -779,6 +904,59 @@ const DEVELOPMENT_ADMIN_EMAILS = scriptProperty_(
 ).split(",").map(function (email) {
   return String(email || "").trim().toLowerCase();
 }).filter(Boolean);
+
+function validateStagingEnvironment_() {
+  if (APP_ENV !== "STAGING") return { success: true, skipped: true };
+
+  if (!ROLE_ENFORCEMENT_ENABLED) {
+    throw new Error("ROLE_ENFORCEMENT_ENABLED wajib true pada STAGING.");
+  }
+  const marker = requiredScriptProperty_("STAGING_DATASET_MARKER");
+  if (marker !== "MSW_EPROCUREMENT_STAGING_ONLY") {
+    throw new Error("STAGING_DATASET_MARKER harus bernilai MSW_EPROCUREMENT_STAGING_ONLY.");
+  }
+  requiredScriptProperty_("AUTH_PEPPER");
+
+  const databaseIds = [
+    CORE_SPREADSHEET_ID,
+    OPERATION_SPREADSHEET_ID,
+    ACTIVITY_SPREADSHEET_ID,
+    SECURITY_SPREADSHEET_ID,
+    AGREEMENT_TRACKER_SPREADSHEET_ID
+  ].map(function (value) { return String(value || "").trim(); });
+  if (databaseIds.some(function (value) { return !value; })) {
+    throw new Error("Semua STAGING spreadsheet ID wajib dikonfigurasi.");
+  }
+  if (new Set(databaseIds).size !== databaseIds.length) {
+    throw new Error("STAGING spreadsheet ID harus menunjuk ke lima database terpisah.");
+  }
+
+  const productionDefaults = [
+    "1vZPcwjbkw0SORY7jAb5exmErIs5rp-uatYugxMXwt3A",
+    "12nzZY-xDRsmUHfsT6ksrS_X-v4AnU4bkXuQxoVWsQeU",
+    "1vnmkotagO3gtCj1IqoZz5GbPB_BEKZ1Y3RZQ37IuL9Q",
+    "1xvDtGoluXyKJu3k9VFhw-7vPva7HeXq6KF5avwYeCvM",
+    "1mt8IVTkDlrRB9Z6AaB3BfO1yTzVZEkOe3alqsn14QHI"
+  ];
+  if (databaseIds.some(function (id) { return productionDefaults.indexOf(id) >= 0; })) {
+    throw new Error("STAGING tidak boleh menggunakan spreadsheet ID default produksi.");
+  }
+
+  [
+    PROCUREMENT_ROOT_FOLDER_ID,
+    MULTIPLE_EMAIL_TC_FOLDER_ID,
+    MASTER_TEMPLATE_FOLDER_ID
+  ].forEach(function (id) {
+    if (!String(id || "").trim()) {
+      throw new Error("Semua STAGING folder ID wajib dikonfigurasi.");
+    }
+  });
+
+  if (ITEM_REFERENCE_SPREADSHEET_ID && databaseIds.indexOf(ITEM_REFERENCE_SPREADSHEET_ID) >= 0) {
+    throw new Error("STAGING item reference harus terpisah dari database aplikasi.");
+  }
+  return { success: true, environment: "STAGING", roleEnforcement: true };
+}
 
 const ROLE_PERMISSIONS = {
   SUPER_ADMIN: ["*"],
@@ -792,7 +970,6 @@ const ROLE_PERMISSIONS = {
     "vendor.request.view_all"
   ],
   PROCUREMENT_ADMIN: [
-    "procurement.view_all",
     "company.view", "company.edit_own", "company.manage",
     "workspace.manage", "document.manage",
     "activity.view", "activity.write",
@@ -870,7 +1047,15 @@ const PROCUREMENT_METADATA_HEADERS = [
   "Created At",
   "Created By",
   "Updated At",
-  "Updated By"
+  "Updated By",
+  "Last Import Mutation ID"
+];
+
+const PROCUREMENT_IMPORT_LEDGER_SHEET_NAME = "Procurement Import Ledger";
+const PROCUREMENT_IMPORT_LEDGER_HEADERS = [
+  "Mutation Key", "Actor Email", "Client Mutation ID", "Payload Fingerprint",
+  "Status", "Base Revision", "Target Revision", "Prepared Key Count",
+  "Prepared Keys Fingerprint", "Result JSON", "Created At", "Updated At", "Error Message"
 ];
 
 const PROCUREMENT_SYSTEM_HEADERS = [
@@ -962,16 +1147,34 @@ function listAgreementUsers_(){
 function agreementRowValues_(data){
   return AGREEMENT_TRACKER_HEADERS.map(h=>h==="% Complete"?Math.max(0,Math.min(100,Number(data[h])||0)):sanitizeSpreadsheetCell_(String(data[h]??"")));
 }
+function assertUniqueAgreementWorkOrder_(values, workOrder, excludedRowNumber) {
+  const key = String(workOrder == null ? "" : workOrder).trim().toLowerCase();
+  if (!key) return [];
+  const source = Array.isArray(values) ? values : [];
+  const matches = [];
+  for (let index = 1; index < source.length; index++) {
+    if (index + 1 === Number(excludedRowNumber || 0)) continue;
+    if (String(source[index][0] || "").trim().toLowerCase() === key) matches.push(index + 1);
+  }
+  if (matches.length > 1) {
+    throw new Error("Work Order '" + String(workOrder).trim() + "' memiliki lebih dari satu record (" +
+      matches.slice(0, 5).join(", ") + "). Operasi dibatalkan sampai duplikasi diperbaiki.");
+  }
+  return matches;
+}
+
 function addAgreementTracker_(data){
+
+
+
   const sheet=ensureAgreementTrackerSheet_(); const work=String(data["Work Order"]||"").trim();
   if(!work) throw new Error("Work Order wajib diisi.");
   const values=sheet.getDataRange().getDisplayValues();
-  // Idempotent seperti save modul lain: replay Pending Sync tidak membuat error/duplikat.
-  for(let i=1;i<values.length;i++){
-    if(String(values[i][0]||"").trim().toLowerCase()===work.toLowerCase()){
-      sheet.getRange(i+1,1,1,AGREEMENT_TRACKER_HEADERS.length).setValues([agreementRowValues_(data)]);
-      return {success:true,message:"Agreement Tracker sudah ada dan telah disinkronkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
-    }
+  // Idempotent upsert, tetapi jangan menebak record jika sheet sudah memiliki duplikasi.
+  const matches = assertUniqueAgreementWorkOrder_(values, work, 0);
+  if (matches.length === 1) {
+    sheet.getRange(matches[0],1,1,AGREEMENT_TRACKER_HEADERS.length).setValues([agreementRowValues_(data)]);
+    return {success:true,message:"Agreement Tracker sudah ada dan telah disinkronkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
   }
   sheet.appendRow(agreementRowValues_(data));
   return {success:true,message:"Agreement Tracker berhasil ditambahkan.",rowCount:sheet.getLastRow()-1,revision:bumpSheetRevision_(sheet.getName())};
@@ -990,10 +1193,14 @@ function findAgreementRow_(values, workOrder, description){
 function editAgreementTracker_(data, originalWorkOrder, originalDescription){
   const sheet=ensureAgreementTrackerSheet_(); const old=String(originalWorkOrder||"").trim(); const work=String(data["Work Order"]||"").trim();
   const values=sheet.getDataRange().getDisplayValues();
-  let rowNumber=findAgreementRow_(values,old,originalDescription);
+  const oldMatches = assertUniqueAgreementWorkOrder_(values, old, 0);
+  let rowNumber = oldMatches.length === 1 ? oldMatches[0] : findAgreementRow_(values,old,originalDescription);
   // Kompatibilitas Pending Sync versi lama: bila identitas lama tidak ditemukan,
   // cari Work Order terbaru. Jika tetap tidak ada, perlakukan sebagai Add (upsert).
-  if(rowNumber<0 && work) rowNumber=findAgreementRow_(values,work,data["Description"]||"");
+  if(rowNumber<0 && work) {
+    const newMatches = assertUniqueAgreementWorkOrder_(values, work, 0);
+    rowNumber = newMatches.length === 1 ? newMatches[0] : findAgreementRow_(values,work,data["Description"]||"");
+  }
   if(rowNumber<0){
     if(!work) throw new Error("Work Order wajib diisi.");
     sheet.appendRow(agreementRowValues_(data));
@@ -1005,7 +1212,8 @@ function editAgreementTracker_(data, originalWorkOrder, originalDescription){
 }
 function deleteAgreementTracker_(workOrder, description){
   const sheet=ensureAgreementTrackerSheet_(); const values=sheet.getDataRange().getDisplayValues();
-  const rowNumber=findAgreementRow_(values,workOrder,description);
+  const matches = assertUniqueAgreementWorkOrder_(values, workOrder, 0);
+  const rowNumber = matches.length === 1 ? matches[0] : findAgreementRow_(values,workOrder,description);
   if(rowNumber>0){sheet.deleteRow(rowNumber);return {success:true,message:"Agreement Tracker berhasil dihapus.",revision:bumpSheetRevision_(sheet.getName())};}
   // Delete dibuat idempotent agar replay queue lama tidak gagal terus-menerus.
   return {success:true,message:"Agreement Tracker sudah tidak ada; tidak ada perubahan tambahan.",revision:getSheetRevision_(sheet.getName())};
@@ -1032,34 +1240,35 @@ function doGet(e) {
 
     if (action === "loadAll") {
       authorizeRead_("sheet", DEFAULT_SHEET_NAME);
-      return jsonOutput_(loadAllData_());
+      return jsonOutput_(readWithScriptLock_(function () { return loadAllData_(); }));
     }
 
     if (action === "GET_OVERDUE") {
       const profile = authorizeProcurementOverdueRead_();
-      return jsonOutput_(loadProcurementOverdueData_(profile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadProcurementOverdueData_(profile); }));
     }
 
     if (action === "loadWorkspace") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadWorkspaceData_(
-        e.parameter.noPR || "",
-        e.parameter.round || "R0",
-        e.parameter.procurementId || ""
-      ));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadWorkspaceData_(
+          e.parameter.noPR || "",
+          e.parameter.round || "R0",
+          e.parameter.procurementId || ""
+        );
+      }));
     }
 
     if (action === "loadRebidRequest") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadRebidRequest_(
-        e.parameter.noPR || "",
-        e.parameter.requestedRound || "R3"
-      ));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadRebidRequest_(e.parameter.noPR || "", e.parameter.requestedRound || "R3");
+      }));
     }
 
     if (action === "loadRecentActivity") {
       authorizeRead_("activity");
-      return jsonOutput_(loadRecentActivity_(e.parameter.limit || 50));
+      return jsonOutput_(readWithScriptLock_(function () { return loadRecentActivity_(e.parameter.limit || 50); }));
     }
 
     if (action === "multiUserStatus") {
@@ -1086,20 +1295,20 @@ function doGet(e) {
     }
 
     if (action === "getCurrentUserProfile") {
-      return jsonOutput_(getCurrentUserProfile_());
+      return jsonOutput_(readWithScriptLock_(function () { return getCurrentUserProfile_(); }));
     }
 
     if (action === "listAgreementUsers") {
       authorizeRead_("agreementTracker");
-      return jsonOutput_(listAgreementUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listAgreementUsers_(); }));
     }
 
     if (action === "listPendingUsers") {
-      return jsonOutput_(listPendingUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listPendingUsers_(); }));
     }
 
     if (action === "LIST_VENDOR_REQUESTS") {
-      return jsonOutput_(listVendorRequests_());
+      return jsonOutput_(readWithScriptLock_(function () { return listVendorRequests_(); }));
     }
 
     if (action === "getMasterTemplate") {
@@ -1131,7 +1340,7 @@ function doGet(e) {
       String(e.parameter.sheet || DEFAULT_SHEET_NAME).trim()
     );
     const profile = authorizeRead_("sheet", sheetName);
-    return jsonOutput_(loadSheetData_(sheetName, profile));
+    return jsonOutput_(readWithScriptLock_(function () { return loadSheetData_(sheetName, profile); }));
 
   } catch (error) {
     return jsonOutput_({
@@ -1165,27 +1374,31 @@ function doPost(e) {
     if (action === "READ_SHEET") {
       const sheetName = assertAllowedClientSheet_(String(body.sheet || DEFAULT_SHEET_NAME).trim());
       const readProfile = authorizeRead_("sheet", sheetName);
-      return jsonOutput_(loadSheetData_(sheetName, readProfile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadSheetData_(sheetName, readProfile); }));
     }
     if (action === "loadAll") {
       authorizeRead_("sheet", DEFAULT_SHEET_NAME);
-      return jsonOutput_(loadAllData_());
+      return jsonOutput_(readWithScriptLock_(function () { return loadAllData_(); }));
     }
     if (action === "GET_OVERDUE") {
       const overdueProfile = authorizeProcurementOverdueRead_();
-      return jsonOutput_(loadProcurementOverdueData_(overdueProfile));
+      return jsonOutput_(readWithScriptLock_(function () { return loadProcurementOverdueData_(overdueProfile); }));
     }
     if (action === "loadWorkspace") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadWorkspaceData_(body.noPR || "", body.round || "R0", body.procurementId || ""));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadWorkspaceData_(body.noPR || "", body.round || "R0", body.procurementId || "");
+      }));
     }
     if (action === "loadRebidRequest") {
       authorizeRead_("workspace");
-      return jsonOutput_(loadRebidRequest_(body.noPR || "", body.requestedRound || "R3"));
+      return jsonOutput_(readWithScriptLock_(function () {
+        return loadRebidRequest_(body.noPR || "", body.requestedRound || "R3");
+      }));
     }
     if (action === "loadRecentActivity") {
       authorizeRead_("activity");
-      return jsonOutput_(loadRecentActivity_(body.limit || 50));
+      return jsonOutput_(readWithScriptLock_(function () { return loadRecentActivity_(body.limit || 50); }));
     }
     if (action === "securityStatus") {
       requireSuperAdmin_();
@@ -1195,13 +1408,19 @@ function doPost(e) {
       return jsonOutput_({ success: true, fileName: buildProcurementDocumentFileName_(body.documentType || "BIDDERLIST", body) });
     }
     if (action === "getUsdIdrRate") return jsonOutput_(getUsdIdrRate_());
-    if (action === "getCurrentUserProfile") return jsonOutput_(getCurrentUserProfile_());
+    if (action === "getCurrentUserProfile") {
+      return jsonOutput_(readWithScriptLock_(function () { return getCurrentUserProfile_(); }));
+    }
     if (action === "listAgreementUsers") {
       authorizeRead_("agreementTracker");
-      return jsonOutput_(listAgreementUsers_());
+      return jsonOutput_(readWithScriptLock_(function () { return listAgreementUsers_(); }));
     }
-    if (action === "listPendingUsers") return jsonOutput_(listPendingUsers_());
-    if (action === "LIST_VENDOR_REQUESTS") return jsonOutput_(listVendorRequests_());
+    if (action === "listPendingUsers") {
+      return jsonOutput_(readWithScriptLock_(function () { return listPendingUsers_(); }));
+    }
+    if (action === "LIST_VENDOR_REQUESTS") {
+      return jsonOutput_(readWithScriptLock_(function () { return listVendorRequests_(); }));
+    }
     if (action === "getMasterTemplate") {
       authorizeRead_("workspace");
       return jsonOutput_(getMasterTemplate_(body.templateType || body.type || body.fileName || ""));
@@ -1318,23 +1537,25 @@ function doPost(e) {
     // --------------------------
     if (action === "ADD_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, addCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
+        getCompanySheetOrThrow_(body.sheet),
         body.row || {}
       ));
     }
 
     if (action === "EDIT_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, editCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
+        getCompanySheetOrThrow_(body.sheet),
         body.row || {},
-        body.originalNoCompany
+        body.originalNoCompany,
+        body.expectedVersion
       ));
     }
 
     if (action === "DELETE_COMPANY") {
       return auditedJsonOutput_(effectiveAction, body, profile, deleteCompanyRow_(
-        getSheetOrThrow_(body.sheet || DEFAULT_COMPANY_SHEET_NAME),
-        body.originalNoCompany || body.noCompany
+        getCompanySheetOrThrow_(body.sheet),
+        body.originalNoCompany || body.noCompany,
+        body.expectedVersion
       ));
     }
 
@@ -1343,14 +1564,14 @@ function doPost(e) {
     // --------------------------
     if (action === "ADD") {
       return auditedJsonOutput_(effectiveAction, body, profile, addProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.data || {}
       ));
     }
 
     if (action === "EDIT") {
       return auditedJsonOutput_(effectiveAction, body, profile, editProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.data || {},
         body.originalPR
       ));
@@ -1358,7 +1579,7 @@ function doPost(e) {
 
     if (action === "UPDATE_PROCUREMENT_NOTE") {
       return auditedJsonOutput_(effectiveAction, body, profile, updateProcurementNote_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.procurementId || body["Procurement ID"] || "",
         body.note,
         body.expectedVersion
@@ -1367,7 +1588,7 @@ function doPost(e) {
 
     if (action === "CLEAR_OWN_PROCUREMENT") {
       return auditedJsonOutput_(effectiveAction, body, profile, clearOwnProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         profile,
         body.expectedRevision
       ));
@@ -1375,16 +1596,17 @@ function doPost(e) {
 
     if (action === "DELETE" || action === "DELETE_ROW") {
       return auditedJsonOutput_(effectiveAction, body, profile, deleteProcurement_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         body.originalPR || body.noPR,
         body.procurementId || body["Procurement ID"] || "",
-        body.assignPRDate || body.assignprdate || ""
+        body.assignPRDate || body.assignprdate || "",
+        body.expectedVersion
       ));
     }
 
     if (action === "BATCH_REPLACE_PROCUREMENT") {
       return auditedJsonOutput_(effectiveAction, body, profile, replaceProcurementRowsSafely_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         Array.isArray(body.rows) ? body.rows : [],
         body.expectedRevision
       ));
@@ -1392,7 +1614,7 @@ function doPost(e) {
 
     if (action === "BATCH_IMPORT_PROCUREMENT_BY_BUYER") {
       return auditedJsonOutput_(effectiveAction, body, profile, importProcurementRowsByBuyer_(
-        getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME),
+        getProcurementSheetOrThrow_(body.sheet),
         Array.isArray(body.rows) ? body.rows : [],
         body.expectedRevision,
         body.clientMutationId
@@ -1400,7 +1622,7 @@ function doPost(e) {
     }
 
     if (action === "NORMALIZE_PROCUREMENT_DATES") {
-      const targetSheet = getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME);
+      const targetSheet = getProcurementSheetOrThrow_(body.sheet);
       const result = normalizeExistingProcurementDates_(targetSheet);
       PropertiesService.getScriptProperties().setProperty(
         procurementDateMigrationKey_(targetSheet),
@@ -1410,7 +1632,7 @@ function doPost(e) {
     }
 
     if (action === "MIGRATE_PROCUREMENT_IDENTIFIERS") {
-      const targetSheet = getSheetOrThrow_(body.sheet || DEFAULT_SHEET_NAME);
+      const targetSheet = getProcurementSheetOrThrow_(body.sheet);
       const headers = ensureProcurementMetadataColumns_(targetSheet);
       return auditedJsonOutput_(effectiveAction, body, profile, Object.assign(
         { success: true, message: "Migrasi Procurement ID dan PR Year selesai." },
@@ -1471,7 +1693,15 @@ function doPost(e) {
           effectiveAction === "REPLACE_CONTRACTS" ? "Contract" : "Agreement Tracker"
         ));
       }
-      return auditedJsonOutput_(effectiveAction, body, profile, saveRowsToSheet_(body.sheet, body.rows));
+      if (effectiveAction === "ADD_COMPANY" && String(body.sheet).trim() === DEFAULT_COMPANY_SHEET_NAME) {
+        return auditedJsonOutput_(effectiveAction, body, profile, replaceRowsWithRevision_(
+          body.sheet, body.rows, body.expectedRevision, "Company"
+        ));
+      }
+      return auditedJsonOutput_(effectiveAction, body, profile, {
+        success: false,
+        message: "Sinkronisasi penuh hanya tersedia melalui action replacement yang memiliki revision."
+      });
     }
 
     return auditedJsonOutput_(effectiveAction, body, profile, {
@@ -1507,7 +1737,7 @@ function lookupItemNumberReference_(itemNumber) {
     return { success: false, found: false, message: "Item Number wajib diisi." };
   }
 
-  const referenceBook = SpreadsheetApp.openById(requiredScriptProperty_("ITEM_REFERENCE_SPREADSHEET_ID"));
+  const referenceBook = SpreadsheetApp.openById(ITEM_REFERENCE_SPREADSHEET_ID);
   const reportSheet = getReferenceSheetByIdOrName_(
     referenceBook,
     ITEM_REFERENCE_REPORT_GID,
@@ -1900,8 +2130,7 @@ function assertProcurementContextAccess_(payload, mode) {
   const hasGlobalContextAccess =
     roleHasPermission_(profile, "*") ||
     roleHasPermission_(profile, "procurement.view_all") ||
-    roleHasPermission_(profile, "procurement.edit_all") ||
-    roleHasPermission_(profile, "procurement.overdue.view_all");
+    roleHasPermission_(profile, "procurement.edit_all");
   if (hasGlobalContextAccess) return profile;
 
   const requiredOwnPermission = String(mode || "read").toLowerCase() === "write"
@@ -1951,12 +2180,22 @@ function assertProcurementContextAccess_(payload, mode) {
   return profile;
 }
 
-function procurementOwnerKey_(value) {
-  return String(value == null ? "" : value)
+function procurementOwnerKey_(value, assignDate) {
+  const rawPR = String(value == null ? "" : value)
     .trim()
-    .toUpperCase()
-    .replace(/\s*\(?LINE\b.*$/i, "")
-    .replace(/\s+/g, "");
+    .replace(/\s*\(?LINE\b.*$/i, "");
+  const normalizedPR = normalizeProcurementPR_(rawPR);
+  if (!normalizedPR) return "";
+
+  const rawAssignDate = String(assignDate == null ? "" : assignDate).trim();
+  if (!rawAssignDate) return "NO_DATE|" + normalizedPR;
+
+  try {
+    return procurementYearFromAssignDate_(assignDate) + "|" + normalizedPR;
+  } catch (ignoreInvalidAssignDate) {
+    // Invalid/missing year must not inherit another record's owner.
+    return "";
+  }
 }
 
 function procurementUserNamesByEmail_() {
@@ -1987,31 +2226,50 @@ function enrichProcurementBuyerByPR_(rows) {
   const ownerByPR = {};
 
   source.forEach(function (row) {
-    const key = procurementOwnerKey_(rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]));
+    const noPR = rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]);
+    const assignDate = procurementAssignDateFromObject_(row);
+    const key = procurementOwnerKey_(noPR, assignDate);
     if (!key) return;
+
+    // Updated By is an editor, not the owner. Only explicit ownership or
+    // creation metadata may be used to enrich legacy line items.
     const email = String(rowValueByAliases_(row, [
-      "Owner Email", "Created By", "Updated By"
+      "Owner Email", "Created By"
     ]) || "").trim().toLowerCase();
     const name = String(rowValueByAliases_(row, [
       "Owner Name", "Buyer (Ditambahkan)", "Buyer", "Buyer Name", "Signature Buyer"
     ]) || "").trim() || userNames[email] || "";
-    if (!ownerByPR[key]) ownerByPR[key] = { name: name, email: email };
-    if (!ownerByPR[key].name && name) ownerByPR[key].name = name;
-    if (!ownerByPR[key].email && email) ownerByPR[key].email = email;
+
+    if (!ownerByPR[key]) ownerByPR[key] = { name: name, email: email, conflicted: false };
+    const owner = ownerByPR[key];
+    if (email && owner.email && email !== owner.email) {
+      owner.conflicted = true;
+      owner.email = "";
+      owner.name = "";
+      return;
+    }
+    if (!owner.conflicted) {
+      if (!owner.email && email) owner.email = email;
+      if (!owner.name && name) owner.name = name;
+    }
   });
 
   return source.map(function (row) {
-    const key = procurementOwnerKey_(rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]));
-    const owner = ownerByPR[key] || {};
+    const noPR = rowValueByAliases_(row, ["No PR", "PR No", "PR Number"]);
+    const assignDate = procurementAssignDateFromObject_(row);
+    const key = procurementOwnerKey_(noPR, assignDate);
+    const candidateOwner = ownerByPR[key] || {};
+    const owner = candidateOwner.conflicted ? {} : candidateOwner;
     const copy = Object.assign({}, row);
     const currentEmail = String(rowValueByAliases_(copy, [
-      "Owner Email", "Created By", "Updated By"
+      "Owner Email", "Created By"
     ]) || owner.email || "").trim().toLowerCase();
     const currentName = String(rowValueByAliases_(copy, [
       "Owner Name", "Buyer (Ditambahkan)", "Buyer", "Buyer Name", "Signature Buyer"
     ]) || "").trim();
-    copy["Owner Email"] = String(copy["Owner Email"] || owner.email || currentEmail || "").trim();
-    copy["Owner Name"] = currentName || owner.name || userNames[currentEmail] || "";
+
+    copy["Owner Email"] = String(copy["Owner Email"] || currentEmail || "").trim();
+    copy["Owner Name"] = currentName || userNames[currentEmail] || owner.name || "";
     return copy;
   });
 }
@@ -2128,6 +2386,8 @@ function loadSheetData_(sheetName, profile) {
     };
   }
 
+  if (sheetName === DEFAULT_COMPANY_SHEET_NAME) ensureCompanyVersionColumn_(sheet);
+
   if (sheetName === DEFAULT_SHEET_NAME && MULTI_USER_FOUNDATION_ENABLED) {
     ensureProcurementMetadataColumns_(sheet);
     ensureProcurementDateMigration_(sheet);
@@ -2240,23 +2500,43 @@ function normalizeActivityType_(value) {
 
 function logRecentActivity_(activity) {
   activity = activity || {};
+  const profile = getCurrentUserProfile_();
+  if (!profile || !profile.found || !profile.active || !profile.email) {
+    throw new Error("Login aktif diperlukan untuk mencatat Recent Activity.");
+  }
+
+  const type = normalizeActivityType_(activity.type);
+  const noPR = cleanActivityText_(activity.noPR, 120);
+  if (["PROCUREMENT", "BIDDERLIST", "RFQ", "CQS"].indexOf(type) >= 0) {
+    if (!noPR) throw new Error("No PR wajib diisi untuk aktivitas Procurement.");
+    assertProcurementContextAccess_({
+      noPR: noPR,
+      procurementId: activity.procurementId || activity["Procurement ID"] || ""
+    }, "read");
+  } else if (type === "CONTRACT") {
+    if (!roleHasPermission_(profile, "contract.view|contract.manage")) {
+      throw new Error("Anda tidak memiliki akses untuk mencatat aktivitas Contract.");
+    }
+  } else if (type === "AGREEMENT") {
+    if (!roleHasPermission_(profile, "agreement.tracker.view|agreement.tracker.manage")) {
+      throw new Error("Anda tidak memiliki akses untuk mencatat aktivitas Agreement.");
+    }
+  }
+
   const sheet = getOrCreateRecentActivitySheet_();
   const now = new Date();
-  const timestamp = cleanActivityText_(activity.timestamp, 50) || now.toISOString();
-  const profile = getCurrentUserProfile_();
-  const activeEmail = cleanActivityText_(profile.email || Session.getActiveUser().getEmail(), 160).toLowerCase();
-  const activeRole = normalizeRole_(profile.role || activity.userRole || "");
-  const user = cleanActivityText_(activity.user, 160) || cleanActivityText_(profile.name, 160) || activeEmail;
+  const activeEmail = cleanActivityText_(profile.email, 160).toLowerCase();
+  const activeRole = normalizeRole_(profile.role);
   const item = {
-    id: cleanActivityText_(activity.id, 120) || Utilities.getUuid(),
-    timestamp: timestamp,
-    type: normalizeActivityType_(activity.type),
-    noPR: cleanActivityText_(activity.noPR, 120),
+    id: Utilities.getUuid(),
+    timestamp: now.toISOString(),
+    type: type,
+    noPR: noPR,
     documentNo: cleanActivityText_(activity.documentNo, 180),
     status: cleanActivityText_(activity.status, 180) || "Updated",
     detail: cleanActivityText_(activity.detail, 500),
     round: cleanActivityText_(activity.round, 20).toUpperCase(),
-    user: user,
+    user: cleanActivityText_(profile.name, 160) || activeEmail,
     fileName: cleanActivityText_(activity.fileName, 240),
     userEmail: activeEmail,
     userRole: activeRole
@@ -2339,23 +2619,107 @@ function loadRecentActivity_(requestedLimit) {
    SAVE SEMUA ROW
 ========================================================= */
 
-function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel) {
-  sheetName = assertAllowedClientSheet_(sheetName);
-  const currentRevision = getSheetRevision_(sheetName);
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
+function prepareCompanyReplacementRows_(sheet, rows) {
+  ensureCompanyVersionColumn_(sheet);
+  const existing = sheet.getDataRange().getDisplayValues();
+  const headers = existing[0].map(function (value) { return String(value || "").trim(); });
+  const keyIndex = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  const versionIndex = findHeaderIndex_(headers, ["Version"]);
+  if (keyIndex < 0 || versionIndex < 0) throw new Error("Kolom No Company atau Version tidak tersedia.");
+  const versions = Object.create(null);
+  for (let i = 1; i < existing.length; i++) {
+    const key = String(existing[i][keyIndex] || "").trim().toLowerCase();
+    if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(versions, key)) throw new Error("Company replacement dibatalkan karena No Company duplikat: " + key);
+    versions[key] = Number(existing[i][versionIndex] || 1);
+  }
+  const seen = Object.create(null);
+  return (Array.isArray(rows) ? rows : []).map(function (source) {
+    const row = Object.assign({}, source || {});
+    const key = String(row["No Company"] || row.noCompany || "").trim().toLowerCase();
+    if (!key) throw new Error("No Company wajib diisi pada seluruh baris Company replacement.");
+    if (seen[key]) throw new Error("Company replacement mengandung No Company duplikat: " + key);
+    seen[key] = true;
+    row.Version = Object.prototype.hasOwnProperty.call(versions, key) ? versions[key] + 1 : 1;
+    return row;
+  });
+}
 
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data " + String(entityLabel || sheetName) + " berubah sejak halaman dibuka. Muat ulang sebelum menyimpan.",
-      currentRevision: currentRevision
-    };
+function replaceRowsWithRevision_(sheetName, rows, expectedRevision, entityLabel) {
+  const expectedSheetName = ["Contract", "Agreement Tracker", "Company"].indexOf(String(entityLabel || "").trim()) >= 0
+    ? String(entityLabel || "").trim() : "";
+  if (!expectedSheetName) throw new Error("Target modul replacement tidak valid.");
+  const requestedSheetName = String(sheetName || expectedSheetName).trim();
+  if (requestedSheetName !== expectedSheetName) throw new Error("Aksi " + entityLabel + " hanya boleh memproses sheet '" + expectedSheetName + "'.");
+  sheetName = expectedSheetName;
+  const conflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
+  if (conflict) return conflict;
+
+  const companySheet = entityLabel === "Company" ? getCompanySheetOrThrow_(sheetName) : null;
+  if (companySheet) {
+    ensureCompanyVersionColumn_(companySheet);
+    // A legacy schema migration advances Revision. Re-check after migration
+    // so a request based on the pre-migration snapshot cannot proceed.
+    const migrationConflict = expectedRevisionConflict_(sheetName, expectedRevision, entityLabel);
+    if (migrationConflict) return migrationConflict;
+  }
+  const safeRows = companySheet ? prepareCompanyReplacementRows_(companySheet, rows) : rows;
+  return saveRowsToSheet_(sheetName, safeRows);
+}
+
+function replaceSheetContentsSafely_(sheet, headers, values) {
+  const safeHeaders = Array.isArray(headers) ? headers.slice() : [];
+  if (!safeHeaders.length) throw new Error("Header sheet tidak boleh kosong.");
+  const safeValues = Array.isArray(values) ? values : [];
+  const matrix = [safeHeaders].concat(safeValues);
+  const oldLastRow = Math.max(Number(sheet.getLastRow() || 1), 1);
+  const oldLastColumn = Math.max(Number(sheet.getLastColumn() || 1), 1);
+  const targetRows = matrix.length;
+  const targetColumns = safeHeaders.length;
+  const requiredRows = Math.max(oldLastRow, targetRows);
+  const requiredColumns = Math.max(oldLastColumn, targetColumns);
+
+  if (typeof sheet.getMaxRows === "function" && requiredRows > sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), requiredRows - sheet.getMaxRows());
+  }
+  if (typeof sheet.getMaxColumns === "function" && requiredColumns > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), requiredColumns - sheet.getMaxColumns());
   }
 
-  return saveRowsToSheet_(sheetName, rows);
+  const snapshot = sheet.getRange(1, 1, oldLastRow, oldLastColumn).getValues();
+  try {
+    // Satu setValues untuk header dan seluruh baris baru. Data lama tidak
+    // dihapus sebelum payload pengganti berhasil ditulis.
+    sheet.getRange(1, 1, targetRows, targetColumns).setValues(matrix);
+
+    if (oldLastRow > targetRows) {
+      sheet.getRange(targetRows + 1, 1, oldLastRow - targetRows, requiredColumns).clearContent();
+    }
+    if (oldLastColumn > targetColumns) {
+      sheet.getRange(1, targetColumns + 1, requiredRows, oldLastColumn - targetColumns).clearContent();
+    }
+    sheet.setFrozenRows(1);
+    SpreadsheetApp.flush();
+    return { rowCount: safeValues.length };
+  } catch (writeError) {
+    try {
+      sheet.getRange(1, 1, oldLastRow, oldLastColumn).setValues(snapshot);
+      if (targetRows > oldLastRow) {
+        sheet.getRange(oldLastRow + 1, 1, targetRows - oldLastRow, requiredColumns).clearContent();
+      }
+      if (targetColumns > oldLastColumn) {
+        sheet.getRange(1, oldLastColumn + 1, requiredRows, targetColumns - oldLastColumn).clearContent();
+      }
+      SpreadsheetApp.flush();
+    } catch (rollbackError) {
+      throw new Error(
+        "Penyimpanan gagal dan pemulihan data lama juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(writeError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw writeError;
+  }
 }
 
 function saveRowsToSheet_(sheetName, rows) {
@@ -2365,59 +2729,39 @@ function saveRowsToSheet_(sheetName, rows) {
     ? ensureAgreementTrackerSheet_()
     : spreadsheet.getSheetByName(sheetName);
 
-  if (!sheet) {
-    sheet = spreadsheet.insertSheet(sheetName);
-  }
-
+  if (!sheet) sheet = spreadsheet.insertSheet(sheetName);
   rows = Array.isArray(rows) ? rows : [];
 
-  if (!rows.length) {
-    const lastRow = sheet.getLastRow();
-    const lastColumn = Math.max(sheet.getLastColumn(), 1);
-
-    // Header tetap dipertahankan; hanya data di bawahnya yang dihapus.
-    if (lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, lastColumn).clearContent();
-    }
-
-    return {
-      success: true,
-      message: "Data berhasil dihapus; header tetap dipertahankan.",
-      rowCount: 0,
-      revision: bumpSheetRevision_(sheetName)
-    };
-  }
-
-  const headers = buildIncomingHeaders_(sheet, rows);
+  const headers = rows.length
+    ? buildIncomingHeaders_(sheet, rows)
+    : getHeadersOrThrow_(sheet);
   const values = rows.map(function (row) {
     return headers.map(function (header) {
       const value = row && Object.prototype.hasOwnProperty.call(row, header)
         ? row[header]
         : "";
-
       if (value == null) return "";
       if (typeof value === "object") return sanitizeSpreadsheetCell_(JSON.stringify(value));
       return sanitizeSpreadsheetCell_(value);
     });
   });
 
-  const oldLastRow = Math.max(sheet.getLastRow(), 1);
-  const oldLastColumn = Math.max(sheet.getLastColumn(), headers.length, 1);
-
-  // clearContent mempertahankan style/warna/format yang sudah ada.
-  sheet.getRange(1, 1, oldLastRow, oldLastColumn).clearContent();
-
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-
-  forceTextColumns_(sheet, headers, 2, values.length);
-  sheet.getRange(2, 1, values.length, headers.length).setValues(values);
-  sheet.setFrozenRows(1);
+  replaceSheetContentsSafely_(sheet, headers, values);
+  const revision = bumpSheetRevision_(sheetName);
+  let formattingWarning = "";
+  if (values.length) {
+    try { forceTextColumns_(sheet, headers, 2, values.length); }
+    catch (formatError) { formattingWarning = errorMessage_(formatError); }
+  }
 
   return {
     success: true,
-    message: "Google Sheet berhasil diperbarui.",
+    message: rows.length
+      ? "Google Sheet berhasil diperbarui."
+      : "Data berhasil dihapus; header tetap dipertahankan.",
     rowCount: rows.length,
-    revision: bumpSheetRevision_(sheetName)
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
@@ -2458,83 +2802,137 @@ function buildIncomingHeaders_(sheet, rows) {
    COMPANY
 ========================================================= */
 
-function addCompanyRow_(sheet, rowData) {
-  const headers = getHeadersOrThrow_(sheet);
-  const rowIndex = sheet.getLastRow() + 1;
-
-  const row = headers.map(function (header) {
-    return getObjectValue_(rowData, header);
-  });
-
-  forceTextColumns_(sheet, headers, rowIndex, 1);
-  sheet.getRange(rowIndex, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-
-  return {
-    success: true,
-    message: "Baris Company berhasil ditambahkan.",
-    rowNumber: rowIndex
-  };
-}
-
-function editCompanyRow_(sheet, rowData, originalNoCompany) {
-  const values = sheet.getDataRange().getDisplayValues();
-
-  if (!values.length) {
-    throw new Error("Sheet Company belum mempunyai header.");
-  }
-
-  const headers = values[0].map(function (value) {
-    return String(value || "").trim();
-  });
-
+function ensureCompanyVersionColumn_(sheet) {
+  const lastColumn = sheet.getLastColumn();
+  if (lastColumn < 1) throw new Error("Sheet Company belum mempunyai header.");
+  let headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
   const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
-
-  if (keyColumn < 0) {
-    throw new Error("Kolom 'No Company' tidak ditemukan.");
+  if (keyColumn < 0) throw new Error("Kolom 'No Company' tidak ditemukan.");
+  let versionIndex = findHeaderIndex_(headers, ["Version"]);
+  let changed = false;
+  if (versionIndex < 0) {
+    versionIndex = headers.length;
+    sheet.getRange(1, versionIndex + 1).setValue("Version");
+    headers.push("Version");
+    changed = true;
   }
-
-  const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
-
-  for (let index = 1; index < values.length; index++) {
-    if (key && String(values[index][keyColumn] || "").trim() === key) {
-      assertCanEditCompanyRow_(headers, values[index]);
-      const existingRow = values[index];
-      const newRow = headers.map(function (header, columnIndex) {
-        return Object.prototype.hasOwnProperty.call(rowData, header)
-          ? normalizeCellValue_(rowData[header])
-          : existingRow[columnIndex];
-      });
-
-      forceTextColumns_(sheet, headers, index + 1, 1);
-      sheet.getRange(index + 1, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
-
-      return {
-        success: true,
-        message: "Baris Company berhasil diperbarui.",
-        rowNumber: index + 1
-      };
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    const count = lastRow - 1;
+    const keys = sheet.getRange(2, keyColumn + 1, count, 1).getDisplayValues();
+    const range = sheet.getRange(2, versionIndex + 1, count, 1);
+    const versions = range.getValues();
+    let versionChanged = false;
+    for (let i = 0; i < count; i++) {
+      const hasRecord = String(keys[i][0] || "").trim() !== "";
+      const current = Number(versions[i][0]);
+      if (hasRecord && (!Number.isSafeInteger(current) || current < 1)) {
+        versions[i][0] = 1;
+        versionChanged = true;
+      } else if (!hasRecord) versions[i][0] = "";
+    }
+    if (versionChanged) {
+      range.setValues(versions);
+      try { range.setNumberFormat("0"); } catch (ignore) {}
+      changed = true;
     }
   }
-
-  // Vendor tidak boleh membuat perusahaan baru lewat jalur EDIT.
-  if (
-    ROLE_ENFORCEMENT_ENABLED &&
-    !roleHasPermission_(getCurrentUserProfile_(), "company.manage")
-  ) {
-    throw new Error("Profil Company yang sesuai dengan akun Anda tidak ditemukan.");
-  }
-
-  // Kompatibilitas admin untuk data lama.
-  return addCompanyRow_(sheet, rowData);
+  if (changed) bumpSheetRevision_(sheet.getName());
+  return headers;
 }
 
-function deleteCompanyRow_(sheet, originalNoCompany) {
-  return deleteRowByKey_(
-    sheet,
-    ["No Company", "Company No", "Vendor No"],
-    originalNoCompany,
-    "Company"
-  );
+function assertUniqueCompanyNo_(sheet, noCompany, excludedRowNumber) {
+  const key = String(noCompany == null ? "" : noCompany).trim().toLowerCase();
+  if (!key) throw new Error("No Company wajib diisi.");
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) throw new Error("Sheet Company belum mempunyai header.");
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  if (keyColumn < 0) throw new Error("Kolom 'No Company' tidak ditemukan.");
+  const duplicates = [];
+  for (let index = 1; index < values.length; index++) {
+    const rowNumber = index + 1;
+    if (rowNumber === Number(excludedRowNumber || 0)) continue;
+    const existing = String(values[index][keyColumn] || "").trim().toLowerCase();
+    if (existing && existing === key) duplicates.push(rowNumber);
+  }
+  if (duplicates.length) throw new Error("No Company '" + String(noCompany).trim() + "' sudah digunakan pada baris " + duplicates.slice(0, 5).join(", ") + ".");
+  return true;
+}
+
+function addCompanyRow_(sheet, rowData) {
+  const headers = ensureCompanyVersionColumn_(sheet);
+  const noCompany = getObjectValue_(rowData || {}, "No Company");
+  assertUniqueCompanyNo_(sheet, noCompany, 0);
+  const rowNumber = sheet.getLastRow() + 1;
+  const row = headers.map(function (header) {
+    return header === "Version" ? 1 : getObjectValue_(rowData, header);
+  });
+  forceTextColumns_(sheet, headers, rowNumber, 1);
+  sheet.getRange(rowNumber, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
+  const revision = bumpSheetRevision_(sheet.getName());
+  return { success: true, message: "Baris Company berhasil ditambahkan.", rowNumber: rowNumber, version: 1, revision: revision };
+}
+
+function editCompanyRow_(sheet, rowData, originalNoCompany, expectedVersion) {
+  const headers = ensureCompanyVersionColumn_(sheet);
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) throw new Error("Sheet Company belum mempunyai header.");
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
+  const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
+  const matches = [];
+  for (let i = 1; i < values.length; i++) {
+    if (key && String(values[i][keyColumn] || "").trim() === key) matches.push(i + 1);
+  }
+  if (matches.length > 1) throw new Error("No Company '" + key + "' tidak unik. Edit dibatalkan agar baris yang salah tidak tertimpa.");
+  if (!matches.length) throw new Error("No Company '" + key + "' tidak ditemukan. Muat ulang data sebelum menyimpan.");
+  const rowNumber = matches[0], existingRow = values[rowNumber - 1];
+  assertCanEditCompanyRow_(headers, existingRow);
+  const currentVersion = Number(existingRow[versionColumn] || 0);
+  const conflict = expectedVersionConflict_(expectedVersion, currentVersion, "Company", "", "");
+  if (conflict) return conflict;
+
+  const profile = getCurrentUserProfile_();
+  const vendorOwnEdit = ROLE_ENFORCEMENT_ENABLED &&
+    !roleHasPermission_(profile, "company.manage") &&
+    roleHasPermission_(profile, "company.edit_own");
+  const companyIdentityFields = ["nocompany", "companyno", "vendorno", "companyid", "vendorcode", "no365"];
+  const newRow = headers.map(function (header, columnIndex) {
+    const normalized = String(header || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+    if (header === "Version") return currentVersion + 1;
+    if (vendorOwnEdit && companyIdentityFields.indexOf(normalized) >= 0) return existingRow[columnIndex];
+    return Object.prototype.hasOwnProperty.call(rowData || {}, header)
+      ? normalizeCellValue_(rowData[header]) : existingRow[columnIndex];
+  });
+  assertUniqueCompanyNo_(sheet, newRow[keyColumn], rowNumber);
+  forceTextColumns_(sheet, headers, rowNumber, 1);
+  sheet.getRange(rowNumber, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
+  const revision = bumpSheetRevision_(sheet.getName());
+  return { success: true, message: "Baris Company berhasil diperbarui.", rowNumber: rowNumber, version: currentVersion + 1, revision: revision };
+}
+
+function deleteCompanyRow_(sheet, originalNoCompany, expectedVersion) {
+  ensureCompanyVersionColumn_(sheet);
+  const values = sheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const keyColumn = findHeaderIndex_(headers, ["No Company", "Company No", "Vendor No"]);
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
+  const key = String(originalNoCompany == null ? "" : originalNoCompany).trim();
+  const matches = [];
+  for (let i = 1; i < values.length; i++) if (String(values[i][keyColumn] || "").trim() === key) matches.push(i + 1);
+  if (matches.length > 1) throw new Error("No Company '" + key + "' tidak unik. Delete dibatalkan.");
+  if (!matches.length) return { success: false, message: "No Company '" + key + "' tidak ditemukan." };
+
+  const rowNumber = matches[0];
+  assertUniqueCompanyNo_(sheet, originalNoCompany, rowNumber);
+  const currentVersion = Number(values[rowNumber - 1][versionColumn] || 0);
+  const conflict = expectedVersionConflict_(expectedVersion, currentVersion, "Company", "", "");
+  if (conflict) return conflict;
+  sheet.deleteRow(rowNumber);
+  const revision = bumpSheetRevision_(sheet.getName());
+  return { success: true, message: "Data Company berhasil dihapus.", deletedKey: key, deletedVersion: currentVersion, revision: revision };
 }
 
 /* =========================================================
@@ -2548,14 +2946,19 @@ function addProcurement_(sheet, formData) {
   const noPR = String(mapped["No PR"] || "").trim();
   if (!noPR) throw new Error("No PR wajib diisi.");
   const assignDate = procurementAssignDateFromObject_(mapped);
-  const prYear = procurementYearFromAssignDate_(assignDate);
-  ensureUniqueProcurementPR_(sheet, noPR, assignDate, 0);
+  const statusPR = String(mapped["Status PR"] || "").trim();
+  const hasAssignDate = String(assignDate == null ? "" : assignDate).trim() !== "";
+  if (!hasAssignDate && !procurementStatusAllowsBlankAssign_(statusPR)) {
+    throw new Error("Assign PR Date wajib diisi untuk Status PR ini.");
+  }
+  const prYear = hasAssignDate ? procurementYearFromAssignDate_(assignDate) : "";
+  ensureUniqueProcurementPR_(sheet, noPR, assignDate, 0, statusPR);
 
   const rowIndex = sheet.getLastRow() + 1;
   const now = new Date().toISOString();
   const actor = currentActorEmail_(formData);
-  const procurementId = String(formData.procurementId || formData["Procurement ID"] || "").trim()
-    || ("PROC-" + Utilities.getUuid());
+  const procurementId = "PROC-" + Utilities.getUuid();
+  ensureUniqueProcurementId_(sheet, procurementId, 0);
 
   const activeProfile = getCurrentUserProfile_();
   const metadata = {
@@ -2585,8 +2988,10 @@ function addProcurement_(sheet, formData) {
   copyProcurementRowFormat_(sheet, rowIndex, row.length);
   forceTextColumns_(sheet, headers, rowIndex, 1);
   sheet.getRange(rowIndex, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-  applyProcurementDateFormats_(sheet, headers, rowIndex, 1);
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  try { applyProcurementDateFormats_(sheet, headers, rowIndex, 1); }
+  catch (formatError) { formattingWarning = errorMessage_(formatError); }
 
   return {
     success: true,
@@ -2594,7 +2999,8 @@ function addProcurement_(sheet, formData) {
     rowNumber: rowIndex,
     procurementId: procurementId,
     version: 1,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
@@ -2613,10 +3019,27 @@ function editProcurement_(sheet, formData, originalPR) {
   const key = String(originalPR == null ? "" : originalPR).trim();
   const incomingId = String(formData.procurementId || formData["Procurement ID"] || "").trim();
   const expectedVersionRaw = readFirstPresent_(formData, ["__version", "version", "Version"]);
-  const expectedVersion = expectedVersionRaw === "" || expectedVersionRaw == null ? 0 : Number(expectedVersionRaw);
   const mapped = mapFormData_(formData || {});
+  const matchingIndices = [];
+  for (let scan = 1; scan < displayValues.length; scan++) {
+    const sameId = incomingId && idColumn >= 0 &&
+      String(displayValues[scan][idColumn] || "").trim() === incomingId;
+    const samePR = key && String(displayValues[scan][prColumn] || "").trim() === key;
+    if (incomingId ? sameId : samePR) matchingIndices.push(scan);
+  }
+  if (matchingIndices.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Identitas Procurement tidak unik. Muat ulang dan gunakan Procurement ID yang benar."
+    };
+  }
+  if (!matchingIndices.length) {
+    return { success: false, message: "No PR '" + key + "' tidak ditemukan." };
+  }
 
-  for (let index = 1; index < displayValues.length; index++) {
+  for (let index = matchingIndices[0]; index <= matchingIndices[0]; index++) {
     const sameId = incomingId && idColumn >= 0 &&
       String(displayValues[index][idColumn] || "").trim() === incomingId;
     const samePR = key && String(displayValues[index][prColumn] || "").trim() === key;
@@ -2628,20 +3051,27 @@ function editProcurement_(sheet, formData, originalPR) {
     const rowNumber = index + 1;
     const newPR = String(mapped["No PR"] || displayValues[index][prColumn] || "").trim();
     const assignDate = procurementAssignDateFromObject_(mapped) || valueByHeader_(displayValues[index], headers, "Assign PR Date") || valueByHeader_(displayValues[index], headers, "Assign PR") || valueByHeader_(displayValues[index], headers, "Assign Date");
-    const prYear = procurementYearFromAssignDate_(assignDate);
-    ensureUniqueProcurementPR_(sheet, newPR, assignDate, rowNumber);
+    const statusPR = String(
+      Object.prototype.hasOwnProperty.call(mapped, "Status PR")
+        ? mapped["Status PR"]
+        : valueByHeader_(displayValues[index], headers, "Status PR")
+    ).trim();
+    const hasAssignDate = String(assignDate == null ? "" : assignDate).trim() !== "";
+    if (!hasAssignDate && !procurementStatusAllowsBlankAssign_(statusPR)) {
+      throw new Error("Assign PR Date wajib diisi untuk Status PR ini.");
+    }
+    const prYear = hasAssignDate ? procurementYearFromAssignDate_(assignDate) : "";
+    ensureUniqueProcurementPR_(sheet, newPR, assignDate, rowNumber, statusPR);
 
     const currentVersion = versionColumn >= 0 ? Number(displayValues[index][versionColumn] || 1) : 1;
-    if (expectedVersion && expectedVersion !== currentVersion) {
-      return {
-        success: false,
-        conflict: true,
-        message: "Data Procurement telah diperbarui user lain. Muat ulang sebelum menyimpan.",
-        currentVersion: currentVersion,
-        updatedBy: valueByHeader_(displayValues[index], headers, "Updated By"),
-        updatedAt: valueByHeader_(displayValues[index], headers, "Updated At")
-      };
-    }
+    const versionConflict = expectedVersionConflict_(
+      expectedVersionRaw,
+      currentVersion,
+      "Procurement",
+      valueByHeader_(displayValues[index], headers, "Updated By"),
+      valueByHeader_(displayValues[index], headers, "Updated At")
+    );
+    if (versionConflict) return versionConflict;
 
     const nextVersion = currentVersion + 1;
     const now = new Date().toISOString();
@@ -2651,6 +3081,12 @@ function editProcurement_(sheet, formData, originalPR) {
       if (header === "PR Year") return prYear;
       if (header === "Updated At") return now;
       if (header === "Updated By") return actor;
+      // Ownership dan metadata penciptaan adalah field sistem. Request EDIT
+      // tidak boleh memindahkan kepemilikan record ke Buyer lain atau menulis
+      // ulang jejak penciptaan melalui payload yang dimanipulasi.
+      if (["Owner Name", "Owner NIP", "Owner Email", "Created At", "Created By"].indexOf(header) >= 0) {
+        return normalizeProcurementValueForSheet_(header, rawValues[index][columnIndex]);
+      }
       if (header === "Procurement ID") {
         return incomingId || rawValues[index][columnIndex] || ("PROC-" + Utilities.getUuid());
       }
@@ -2673,8 +3109,10 @@ function editProcurement_(sheet, formData, originalPR) {
 
     forceTextColumns_(sheet, headers, rowNumber, 1);
     sheet.getRange(rowNumber, 1, 1, newRow.length).setValues([sanitizeSpreadsheetRow_(newRow)]);
-    applyProcurementDateFormats_(sheet, headers, rowNumber, 1);
     const revision = bumpSheetRevision_(sheet.getName());
+    let formattingWarning = "";
+    try { applyProcurementDateFormats_(sheet, headers, rowNumber, 1); }
+    catch (formatError) { formattingWarning = errorMessage_(formatError); }
 
     return {
       success: true,
@@ -2682,7 +3120,8 @@ function editProcurement_(sheet, formData, originalPR) {
       rowNumber: rowNumber,
       procurementId: newRow[idColumn],
       version: nextVersion,
-      revision: revision
+      revision: revision,
+      formattingWarning: formattingWarning
     };
   }
 
@@ -2723,30 +3162,27 @@ function updateProcurementNote_(sheet, procurementId, note, expectedVersion) {
   assertCanEditProcurementRow_(headers, currentRow);
 
   const currentVersion = versionColumn >= 0 ? Number(currentRow[versionColumn] || 1) : 1;
-  const suppliedVersion = expectedVersion === "" || expectedVersion == null
-    ? 0
-    : Number(expectedVersion);
-
-  if (suppliedVersion && suppliedVersion !== currentVersion) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement telah diperbarui user lain. Muat ulang sebelum menyimpan Note.",
-      currentVersion: currentVersion,
-      updatedBy: updatedByColumn >= 0 ? currentRow[updatedByColumn] : "",
-      updatedAt: updatedAtColumn >= 0 ? currentRow[updatedAtColumn] : ""
-    };
-  }
+  const versionConflict = expectedVersionConflict_(
+    expectedVersion,
+    currentVersion,
+    "Note Procurement",
+    updatedByColumn >= 0 ? currentRow[updatedByColumn] : "",
+    updatedAtColumn >= 0 ? currentRow[updatedAtColumn] : ""
+  );
+  if (versionConflict) return versionConflict;
 
   const nextVersion = currentVersion + 1;
   const now = new Date().toISOString();
   const actor = currentActorEmail_({});
   const noteValue = note == null ? "" : String(note);
-
-  sheet.getRange(rowNumber, noteColumn + 1).setValue(sanitizeSpreadsheetCell_(noteValue));
-  if (versionColumn >= 0) sheet.getRange(rowNumber, versionColumn + 1).setValue(nextVersion);
-  if (updatedAtColumn >= 0) sheet.getRange(rowNumber, updatedAtColumn + 1).setValue(now);
-  if (updatedByColumn >= 0) sheet.getRange(rowNumber, updatedByColumn + 1).setValue(actor);
+  const rawRow = sheet.getRange(rowNumber, 1, 1, headers.length).getValues()[0].slice();
+  rawRow[noteColumn] = sanitizeSpreadsheetCell_(noteValue);
+  if (versionColumn >= 0) rawRow[versionColumn] = nextVersion;
+  if (updatedAtColumn >= 0) rawRow[updatedAtColumn] = now;
+  if (updatedByColumn >= 0) rawRow[updatedByColumn] = actor;
+  // Satu setValues mengganti seluruh record agar Note, Version, dan metadata
+  // tidak tertinggal dalam kondisi parsial bila salah satu write gagal.
+  sheet.getRange(rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(rawRow)]);
 
   const revision = bumpSheetRevision_(sheet.getName());
   return {
@@ -2800,12 +3236,15 @@ function assertCanDeleteProcurementRow_(headers, row) {
   throw new Error("Anda hanya dapat menghapus Procurement milik sendiri.");
 }
 
-function deleteProcurement_(sheet, noPR, procurementId, assignDate) {
+function deleteProcurement_(sheet, noPR, procurementId, assignDate, expectedVersion) {
   const headers = ensureProcurementMetadataColumns_(sheet);
   const values = sheet.getDataRange().getDisplayValues();
   const prColumn = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const idColumn = findHeaderIndex_(headers, ["Procurement ID"]);
   const assignColumn = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const versionColumn = findHeaderIndex_(headers, ["Version"]);
+  const updatedByColumn = findHeaderIndex_(headers, ["Updated By"]);
+  const updatedAtColumn = findHeaderIndex_(headers, ["Updated At"]);
   const targetId = String(procurementId || "").trim();
   const targetPR = String(noPR || "").trim();
   const targetYear = assignDate ? procurementYearFromAssignDate_(assignDate) : 0;
@@ -2844,7 +3283,18 @@ function deleteProcurement_(sheet, noPR, procurementId, assignDate) {
 
   // Defense in depth: permission action saja tidak cukup. Ownership row
   // diverifikasi lagi di server tepat sebelum delete.
-  assertCanDeleteProcurementRow_(headers, values[matches[0] - 1]);
+  const targetRow = values[matches[0] - 1];
+  assertCanDeleteProcurementRow_(headers, targetRow);
+
+  const currentVersion = versionColumn >= 0 ? Number(targetRow[versionColumn] || 1) : 1;
+  const versionConflict = expectedVersionConflict_(
+    expectedVersion,
+    currentVersion,
+    "Procurement delete",
+    updatedByColumn >= 0 ? targetRow[updatedByColumn] : "",
+    updatedAtColumn >= 0 ? targetRow[updatedAtColumn] : ""
+  );
+  if (versionConflict) return versionConflict;
 
   sheet.deleteRow(matches[0]);
   return {
@@ -2877,15 +3327,8 @@ function clearOwnProcurement_(sheet, profile, expectedRevision) {
   if (!buyerEmail) throw new Error("Email akun BUYER tidak ditemukan.");
 
   const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null : Number(expectedRevision);
-  if (suppliedRevision !== null && (!Number.isFinite(suppliedRevision) || suppliedRevision !== currentRevision)) {
-    return {
-      success: false, conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang sebelum All Clear.",
-      currentRevision: currentRevision
-    };
-  }
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Procurement All Clear");
+  if (revisionConflict) return revisionConflict;
 
   const headers = ensureProcurementMetadataColumns_(sheet);
   const lastRow = sheet.getLastRow();
@@ -2917,29 +3360,56 @@ function clearOwnProcurement_(sheet, profile, expectedRevision) {
   // ScriptLock sudah diambil di doPost sehingga request lain tidak dapat
   // menyisipkan atau memindahkan record melalui backend saat proses berlangsung.
   const verified = sheet.getRange(2, 1, lastRow - 1, width).getDisplayValues();
+  const snapshots = targets.map(function (rowNumber) {
+    const range = sheet.getRange(rowNumber, 1, 1, width);
+    return {
+      rowNumber: rowNumber,
+      values: range.getValues()[0],
+      formulas: range.getFormulas()[0]
+    };
+  });
   targets.forEach(function (rowNumber) {
     if (procurementRowOwnershipEmail_(headers, verified[rowNumber - 2]) !== buyerEmail) {
       throw new Error("Ownership berubah saat All Clear. Proses dibatalkan.");
     }
   });
 
-  // Hanya hapus konten baris yang sudah terverifikasi. Tidak memakai deleteRow:
-  // aman ketika target mencakup semua baris, dan posisi record Buyer lain tetap.
-  // Pengelompokan baris berurutan mengurangi pemanggilan Spreadsheet API.
-  let start = targets[0];
-  let previous = start;
-  for (let index = 1; index <= targets.length; index++) {
-    const next = index < targets.length ? targets[index] : -1;
-    if (next === previous + 1) {
-      previous = next;
-      continue;
-    }
-    sheet.getRange(start, 1, previous - start + 1, width).clearContent();
-    if (next > 0) { start = next; previous = next; }
-  }
-
-  SpreadsheetApp.flush();
+  // Revision dinaikkan sebelum mutasi. Jika write/rollback gagal, seluruh tab
+  // lama tetap dipaksa refresh dan tidak dapat menyimpan snapshot yang stale.
   const revision = bumpSheetRevision_(sheet.getName());
+  try {
+    // Hapus hanya baris yang telah diverifikasi. Pengelompokan baris berurutan
+    // mengurangi pemanggilan Spreadsheet API dan mempertahankan posisi Buyer lain.
+    let start = targets[0];
+    let previous = start;
+    for (let index = 1; index <= targets.length; index++) {
+      const next = index < targets.length ? targets[index] : -1;
+      if (next === previous + 1) {
+        previous = next;
+        continue;
+      }
+      sheet.getRange(start, 1, previous - start + 1, width).clearContent();
+      if (next > 0) { start = next; previous = next; }
+    }
+    SpreadsheetApp.flush();
+  } catch (clearError) {
+    try {
+      snapshots.forEach(function (snapshot) {
+        const restoredRow = snapshot.values.map(function (value, columnIndex) {
+          return snapshot.formulas[columnIndex] || value;
+        });
+        sheet.getRange(snapshot.rowNumber, 1, 1, width).setValues([restoredRow]);
+      });
+      SpreadsheetApp.flush();
+    } catch (rollbackError) {
+      throw new Error(
+        "All Clear gagal dan pemulihan record Buyer juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(clearError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw clearError;
+  }
   return {
     success: true,
     message: targets.length + " data Procurement milik " + buyerEmail + " berhasil dihapus.",
@@ -3120,7 +3590,7 @@ function findMasterTemplateFile_(templateType) {
     );
   }
 
-  const folder = DriveApp.getFolderById(requiredScriptProperty_("MASTER_TEMPLATE_FOLDER_ID"));
+  const folder = DriveApp.getFolderById(MASTER_TEMPLATE_FOLDER_ID);
   let newestExact = null;
   let newestExactTime = -1;
 
@@ -3499,10 +3969,10 @@ function listProcurementFiles_(payload) {
   let sourceLabel = "";
 
   if (requestedType === "TC_MASTER") {
-    sourceFolder = DriveApp.getFolderById(requiredScriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID"));
+    sourceFolder = DriveApp.getFolderById(MULTIPLE_EMAIL_TC_FOLDER_ID);
     sourceLabel = "Terms & Conditions";
   } else if (requestedType === "PROCUREMENT_MASTER") {
-    sourceFolder = DriveApp.getFolderById(requiredScriptProperty_("MASTER_TEMPLATE_FOLDER_ID"));
+    sourceFolder = DriveApp.getFolderById(MASTER_TEMPLATE_FOLDER_ID);
     sourceLabel = "Dokumen Master Procurement";
   } else {
     assertProcurementContextAccess_(payload, "read");
@@ -3664,7 +4134,7 @@ function extractDriveFolderId_(value) {
 
 function resolveProcurementRootFolder_(payload, noPR, description, createIfMissing) {
   payload = payload || {};
-  const configuredRootId = requiredScriptProperty_("PROCUREMENT_ROOT_FOLDER_ID");
+  const configuredRootId = PROCUREMENT_ROOT_FOLDER_ID;
   const normalizedPR = String(noPR || "").trim().toLowerCase();
   const normalizedDescription = String(description || "").trim();
 
@@ -3892,7 +4362,7 @@ function getUsdIdrRate_() {
 function saveBidderListToProcurement_(payload) {
   payload = payload || {};
 
-  const sheet = getSheetOrThrow_(payload.sheet || DEFAULT_SHEET_NAME);
+  const sheet = getProcurementSheetOrThrow_(payload.sheet);
   const noPR = String(payload.noPR || "").trim();
   const round = normalizeRound_(payload.round) || "R0";
   if (!noPR) throw new Error("No PR wajib diisi.");
@@ -4063,47 +4533,64 @@ function writeWorkspaceRecord_(sheet, rowNumber, record) {
   ensureWorkspaceChunkColumns_(sheet, chunks.length);
 
   const maxColumns = Math.max(sheet.getLastColumn(), 7);
-  // Hapus potongan lama terlebih dahulu. Ini penting ketika data yang sebelumnya
-  // besar kemudian menjadi lebih kecil agar sisa JSON lama tidak ikut terbaca.
-  if (maxColumns >= 8) {
-    sheet.getRange(rowNumber, 8, 1, maxColumns - 7).clearContent();
-  }
-
-  sheet.getRange(rowNumber, 1, 1, 7).setValues([[
-    record.key,
-    record.noPR,
-    record.round,
-    chunks[0] || "",
-    record.version,
-    record.updatedBy,
-    record.updatedAt
-  ]]);
-  sheet.getRange(rowNumber, 1, 1, 4).setNumberFormat("@");
-
-  if (chunks.length > 1) {
-    const continuations = chunks.slice(1);
-    sheet.getRange(rowNumber, 8, 1, continuations.length).setValues([continuations]);
-    sheet.getRange(rowNumber, 8, 1, continuations.length).setNumberFormat("@");
-  }
-
-  SpreadsheetApp.flush();
-
-  // Verifikasi langsung agar tombol Save tidak pernah melaporkan sukses apabila
-  // vendor ke-4 dan seterusnya belum benar-benar tersimpan utuh.
-  const verifyWidth = Math.max(sheet.getLastColumn(), 7);
-  const storedValues = sheet.getRange(rowNumber, 1, 1, verifyWidth).getValues()[0];
-  const storedJson = readWorkspaceJsonFromValues_(storedValues);
-  if (storedJson !== jsonText) {
-    throw new Error(
-      "Verifikasi penyimpanan workspace gagal. Data quotation belum tersimpan utuh " +
-      "(" + storedJson.length + " dari " + jsonText.length + " karakter)."
-    );
-  }
-
+  const previousValues = sheet.getRange(rowNumber, 1, 1, maxColumns).getValues()[0];
   try {
-    JSON.parse(storedJson || "{}");
-  } catch (error) {
-    throw new Error("Verifikasi JSON workspace gagal: " + errorMessage_(error));
+    // Clear continuation lama hanya setelah snapshot tersedia. Jika salah satu
+    // penulisan/verifikasi gagal, snapshot akan dipulihkan sebelum error dikirim.
+    if (maxColumns >= 8) {
+      sheet.getRange(rowNumber, 8, 1, maxColumns - 7).clearContent();
+    }
+
+    sheet.getRange(rowNumber, 1, 1, 7).setValues([[
+      record.key,
+      record.noPR,
+      record.round,
+      chunks[0] || "",
+      record.version,
+      record.updatedBy,
+      record.updatedAt
+    ]]);
+    sheet.getRange(rowNumber, 1, 1, 4).setNumberFormat("@");
+
+    if (chunks.length > 1) {
+      const continuations = chunks.slice(1);
+      sheet.getRange(rowNumber, 8, 1, continuations.length).setValues([continuations]);
+      sheet.getRange(rowNumber, 8, 1, continuations.length).setNumberFormat("@");
+    }
+
+    SpreadsheetApp.flush();
+
+    const verifyWidth = Math.max(sheet.getLastColumn(), 7);
+    const storedValues = sheet.getRange(rowNumber, 1, 1, verifyWidth).getValues()[0];
+    const storedJson = readWorkspaceJsonFromValues_(storedValues);
+    if (storedJson !== jsonText) {
+      throw new Error(
+        "Verifikasi penyimpanan workspace gagal. Data quotation belum tersimpan utuh " +
+        "(" + storedJson.length + " dari " + jsonText.length + " karakter)."
+      );
+    }
+
+    try {
+      JSON.parse(storedJson || "{}");
+    } catch (error) {
+      throw new Error("Verifikasi JSON workspace gagal: " + errorMessage_(error));
+    }
+  } catch (writeError) {
+    try {
+      sheet.getRange(rowNumber, 1, 1, maxColumns).setValues([previousValues]);
+      SpreadsheetApp.flush();
+      const restored = sheet.getRange(rowNumber, 1, 1, maxColumns).getValues()[0];
+      if (JSON.stringify(restored) !== JSON.stringify(previousValues)) {
+        throw new Error("Snapshot workspace tidak kembali identik setelah rollback.");
+      }
+    } catch (rollbackError) {
+      throw new Error(
+        "Penyimpanan workspace gagal dan rollback juga gagal. " +
+        "Kesalahan tulis: " + errorMessage_(writeError) +
+        ". Kesalahan rollback: " + errorMessage_(rollbackError)
+      );
+    }
+    throw writeError;
   }
 
   return {
@@ -4123,6 +4610,20 @@ function loadWorkspaceData_(noPR, round, procurementId) {
   const acceptedKeys = procurementId
     ? [primaryKey, legacyKey]
     : [legacyKey];
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (acceptedKeys.indexOf(String(values[scan][0] || "").trim()) >= 0) {
+      matchingIndexes.push(scan);
+    }
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu record Workspace untuk Procurement/Round ini. Hubungi administrator untuk rekonsiliasi."
+    };
+  }
 
   for (let index = 1; index < values.length; index++) {
     const storedKey = String(values[index][0] || "").trim();
@@ -4186,25 +4687,44 @@ function saveWorkspaceData_(payload) {
     : workspaceKey_(noPR, round, false);
   const legacyKey = workspaceKey_(noPR, round, false);
   const incomingVersion = Number(payload.version || 0);
-  const userEmail = Session.getActiveUser().getEmail() || String(payload.updatedBy || "");
+  const activeProfile = getCurrentUserProfile_() || {};
+  const userEmail = String(
+    activeProfile.email ||
+    Session.getActiveUser().getEmail() ||
+    (!ROLE_ENFORCEMENT_ENABLED ? payload.updatedBy : "") ||
+    ""
+  ).trim().toLowerCase();
   const updatedAt = new Date().toISOString();
   const dataJson = JSON.stringify(payload.data || {});
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    const storedKey = String(values[scan][0] || "").trim();
+    if (storedKey === key || (procurementId && storedKey === legacyKey)) {
+      matchingIndexes.push(scan);
+    }
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu record Workspace untuk Procurement/Round ini. Simpan dibatalkan agar data tidak tertimpa."
+    };
+  }
 
   for (let index = 1; index < values.length; index++) {
     const storedKey = String(values[index][0] || "").trim();
     if (storedKey !== key && !(procurementId && storedKey === legacyKey)) continue;
 
     const currentVersion = Number(values[index][4] || 1);
-    if (incomingVersion && incomingVersion !== currentVersion) {
-      return {
-        success: false,
-        conflict: true,
-        message: "Data telah diperbarui user lain. Muat ulang sebelum menyimpan.",
-        currentVersion: currentVersion,
-        updatedBy: values[index][5] || "",
-        updatedAt: values[index][6] || ""
-      };
-    }
+    const versionConflict = expectedVersionConflict_(
+      payload.version,
+      currentVersion,
+      "Workspace",
+      values[index][5] || "",
+      values[index][6] || ""
+    );
+    if (versionConflict) return versionConflict;
 
     const nextVersion = currentVersion + 1;
     const rowNumber = index + 1;
@@ -4229,6 +4749,13 @@ function saveWorkspaceData_(payload) {
       chunkCount: storage.chunkCount
     };
   }
+
+  const newRecordVersionConflict = expectedVersionConflict_(
+    payload.version,
+    0,
+    "Workspace baru"
+  );
+  if (newRecordVersionConflict) return newRecordVersionConflict;
 
   const rowNumber = sheet.getLastRow() + 1;
   const version = 1;
@@ -4266,11 +4793,16 @@ function getOrCreateRebidRequestSheet_() {
 
   const headers = [
     "Key", "No PR", "Source Round", "Requested Round", "Reason",
-    "File ID", "File URL", "File Name", "Requested By", "Requested At", "Status"
+    "File ID", "File URL", "File Name", "Requested By", "Requested At", "Status", "Version"
   ];
-  if (sheet.getLastRow() < 1 || !sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getDisplayValues()[0].some(Boolean)) {
+  const lastColumn = Math.max(sheet.getLastColumn(), 1);
+  const existingHeaders = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  if (!existingHeaders.some(Boolean)) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
+  } else if (existingHeaders.indexOf("Version") < 0) {
+    sheet.getRange(1, lastColumn + 1).setValue("Version");
   }
   return sheet;
 }
@@ -4283,7 +4815,21 @@ function loadRebidRequest_(noPR, requestedRound) {
   assertProcurementContextAccess_({ noPR: noPR }, "read");
   const sheet = getOrCreateRebidRequestSheet_();
   const values = sheet.getDataRange().getDisplayValues();
+  const headers = values.length ? values[0].map(function (value) { return String(value || "").trim(); }) : [];
+  const versionIndex = headers.indexOf("Version");
   const key = rebidRequestKey_(noPR, requestedRound);
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (String(values[scan][0] || "").trim() === key) matchingIndexes.push(scan);
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu permintaan Extended Rebid dengan kunci yang sama."
+    };
+  }
   for (let index = 1; index < values.length; index++) {
     if (String(values[index][0] || "").trim() !== key) continue;
     return {
@@ -4299,10 +4845,11 @@ function loadRebidRequest_(noPR, requestedRound) {
       fileName: values[index][7],
       requestedBy: values[index][8],
       requestedAt: values[index][9],
-      status: values[index][10]
+      status: values[index][10],
+      version: versionIndex >= 0 ? Number(values[index][versionIndex] || 1) : 1
     };
   }
-  return { success: true, found: false, key: key };
+  return { success: true, found: false, key: key, version: 0 };
 }
 
 function saveRebidRequest_(payload) {
@@ -4319,27 +4866,85 @@ function saveRebidRequest_(payload) {
   const sourceRound = "R" + (Number(requestedRound.substring(1)) - 1);
   const sheet = getOrCreateRebidRequestSheet_();
   const values = sheet.getDataRange().getDisplayValues();
+  const headers = values.length ? values[0].map(function (value) { return String(value || "").trim(); }) : [];
+  const versionIndex = headers.indexOf("Version");
+  if (versionIndex < 0) throw new Error("Kolom Version Rebid Request tidak ditemukan.");
   const key = rebidRequestKey_(noPR, requestedRound);
-  const requestedBy = Session.getActiveUser().getEmail() || String(payload.requestedBy || "");
+  const activeProfile = getCurrentUserProfile_() || {};
+  const requestedBy = String(
+    activeProfile.email ||
+    Session.getActiveUser().getEmail() ||
+    (!ROLE_ENFORCEMENT_ENABLED ? payload.requestedBy : "") ||
+    ""
+  ).trim().toLowerCase();
   const requestedAt = new Date().toISOString();
-  const row = [
-    key, noPR, sourceRound, requestedRound, String(payload.reason || "").trim(),
-    payload.fileId || "", payload.fileUrl || "", payload.fileName || "",
-    requestedBy, requestedAt, "BACKUP_UPLOADED"
-  ];
-
-  for (let index = 1; index < values.length; index++) {
-    if (String(values[index][0] || "").trim() === key) {
-      sheet.getRange(index + 1, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-      sheet.getRange(index + 1, 1, 1, 8).setNumberFormat("@");
-      return { success: true, message: "Permintaan extended rebid diperbarui.", key: key, sourceRound: sourceRound, requestedRound: requestedRound, requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED" };
-    }
+  const matchingIndexes = [];
+  for (let scan = 1; scan < values.length; scan++) {
+    if (String(values[scan][0] || "").trim() === key) matchingIndexes.push(scan);
+  }
+  if (matchingIndexes.length > 1) {
+    return {
+      success: false,
+      conflict: true,
+      ambiguous: true,
+      message: "Ditemukan lebih dari satu permintaan Extended Rebid dengan kunci yang sama. Perbaiki data sebelum menyimpan."
+    };
   }
 
+  const baseRow = {
+    "Key": key,
+    "No PR": noPR,
+    "Source Round": sourceRound,
+    "Requested Round": requestedRound,
+    "Reason": String(payload.reason || "").trim(),
+    "File ID": payload.fileId || "",
+    "File URL": payload.fileUrl || "",
+    "File Name": payload.fileName || "",
+    "Requested By": requestedBy,
+    "Requested At": requestedAt,
+    "Status": "BACKUP_UPLOADED"
+  };
+
+  for (let index = 1; index < values.length; index++) {
+    if (String(values[index][0] || "").trim() !== key) continue;
+    const currentVersion = Number(values[index][versionIndex] || 1);
+    const conflict = expectedVersionConflict_(
+      payload.expectedVersion,
+      currentVersion,
+      "Extended rebid request",
+      values[index][headers.indexOf("Requested By")] || "",
+      values[index][headers.indexOf("Requested At")] || ""
+    );
+    if (conflict) return conflict;
+    baseRow["Version"] = currentVersion + 1;
+    const row = headers.map(function (header) {
+      return Object.prototype.hasOwnProperty.call(baseRow, header) ? baseRow[header] : values[index][headers.indexOf(header)] || "";
+    });
+    sheet.getRange(index + 1, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    sheet.getRange(index + 1, 1, 1, Math.min(8, headers.length)).setNumberFormat("@");
+    return {
+      success: true, message: "Permintaan extended rebid diperbarui.",
+      key: key, sourceRound: sourceRound, requestedRound: requestedRound,
+      requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED",
+      version: currentVersion + 1
+    };
+  }
+
+  const newVersionConflict = expectedVersionConflict_(payload.expectedVersion, 0, "Extended rebid request baru");
+  if (newVersionConflict) return newVersionConflict;
+  baseRow["Version"] = 1;
+  const row = headers.map(function (header) {
+    return Object.prototype.hasOwnProperty.call(baseRow, header) ? baseRow[header] : "";
+  });
   const rowNumber = sheet.getLastRow() + 1;
-  sheet.getRange(rowNumber, 1, 1, row.length).setValues([sanitizeSpreadsheetRow_(row)]);
-  sheet.getRange(rowNumber, 1, 1, 8).setNumberFormat("@");
-  return { success: true, message: "Permintaan extended rebid disimpan.", key: key, sourceRound: sourceRound, requestedRound: requestedRound, requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED" };
+  sheet.getRange(rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+  sheet.getRange(rowNumber, 1, 1, Math.min(8, headers.length)).setNumberFormat("@");
+  return {
+    success: true, message: "Permintaan extended rebid disimpan.",
+    key: key, sourceRound: sourceRound, requestedRound: requestedRound,
+    requestedBy: requestedBy, requestedAt: requestedAt, status: "BACKUP_UPLOADED",
+    version: 1
+  };
 }
 
 /* =========================================================
@@ -4407,15 +5012,119 @@ function revisionPropertyKey_(sheetName) {
   return "MSW_SHEET_REVISION__" + String(sheetName || "").trim();
 }
 
+function expectedRevisionConflict_(sheetName, expectedRevision, entityLabel) {
+  // Full replacements are compare-and-swap operations; an omitted token is never a wildcard.
+  const currentRevision = getSheetRevision_(sheetName);
+  if (expectedRevision === "" || expectedRevision == null) {
+    return {
+      success: false,
+      conflict: true,
+      missingRevision: true,
+      currentRevision: currentRevision,
+      message: "Request " + String(entityLabel || sheetName) +
+        " tidak menyertakan revision. Muat ulang data sebelum menyimpan."
+    };
+  }
+
+  const suppliedRevision = Number(expectedRevision);
+  if (!Number.isSafeInteger(suppliedRevision) ||
+      suppliedRevision < 0 ||
+      suppliedRevision !== currentRevision) {
+    return {
+      success: false,
+      conflict: true,
+      currentRevision: currentRevision,
+      message: "Data " + String(entityLabel || sheetName) +
+        " berubah sejak halaman dibuka. Muat ulang sebelum menyimpan."
+    };
+  }
+  return null;
+}
+
+function expectedVersionConflict_(expectedVersion, currentVersion, entityLabel, updatedBy, updatedAt) {
+  // Version 0 is reserved for create-only requests; persisted records begin at 1.
+  const current = Number(currentVersion);
+  if (expectedVersion === "" || expectedVersion == null) {
+    return {
+      success: false,
+      conflict: true,
+      missingVersion: true,
+      currentVersion: current,
+      updatedBy: updatedBy || "",
+      updatedAt: updatedAt || "",
+      message: "Request " + String(entityLabel || "data") +
+        " tidak menyertakan Version. Muat ulang data sebelum menyimpan."
+    };
+  }
+
+  const supplied = Number(expectedVersion);
+  if (!Number.isSafeInteger(supplied) || supplied < 0 || supplied !== current) {
+    return {
+      success: false,
+      conflict: true,
+      currentVersion: current,
+      updatedBy: updatedBy || "",
+      updatedAt: updatedAt || "",
+      message: "Data " + String(entityLabel || "Procurement") +
+        " telah berubah sejak dibuka. Muat ulang sebelum menyimpan."
+    };
+  }
+  return null;
+}
+
+function readWithScriptLock_(callback) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return callback();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function getSheetRevision_(sheetName) {
   const value = PropertiesService.getScriptProperties().getProperty(revisionPropertyKey_(sheetName));
-  return Number(value || 0);
+  const revision = Number(value || 0);
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error("Revision sheet '" + String(sheetName || "") + "' tidak valid. Hubungi administrator.");
+  }
+  return revision;
 }
 
 function bumpSheetRevision_(sheetName) {
   const next = getSheetRevision_(sheetName) + 1;
   PropertiesService.getScriptProperties().setProperty(revisionPropertyKey_(sheetName), String(next));
   return next;
+}
+
+function ensureProcurementVersionBackfill_(sheet, headers) {
+  const versionIndex = findHeaderIndex_(headers, ["Version"]);
+  const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
+  const lastRow = sheet.getLastRow();
+  if (versionIndex < 0 || lastRow < 2) return 0;
+
+  const values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+  const versions = [];
+  let updatedCount = 0;
+  values.forEach(function (row) {
+    const hasRecord = (prIndex >= 0 && String(row[prIndex] || "").trim()) ||
+      (idIndex >= 0 && String(row[idIndex] || "").trim());
+    let version = Number(row[versionIndex] || 0);
+    if (hasRecord && (!Number.isSafeInteger(version) || version < 1)) {
+      version = 1;
+      updatedCount++;
+    }
+    versions.push([hasRecord ? version : (row[versionIndex] || "")]);
+  });
+
+  if (updatedCount) {
+    sheet.getRange(2, versionIndex + 1, versions.length, 1).setValues(versions);
+    try { sheet.getRange(2, versionIndex + 1, versions.length, 1).setNumberFormat("0"); } catch (ignore) {}
+    // Backfill is a real data migration; invalidate stale full-sheet snapshots.
+    bumpSheetRevision_(sheet.getName());
+  }
+  return updatedCount;
 }
 
 function ensureProcurementMetadataColumns_(sheet) {
@@ -4451,6 +5160,7 @@ function ensureProcurementMetadataColumns_(sheet) {
     sheet.getRange(1, startColumn, 1, missing.length).setValues([missing]);
     headers = headers.concat(missing);
     sheet.getRange(2, startColumn, Math.max(sheet.getMaxRows() - 1, 1), missing.length).setNumberFormat("@");
+    if (missing.indexOf("Last Import Mutation ID") >= 0) bumpSheetRevision_(sheet.getName());
   }
 
   // Kolom teknis diletakkan di kanan dan disembunyikan agar tampilan sheet
@@ -4481,6 +5191,7 @@ function ensureProcurementMetadataColumns_(sheet) {
     }
   });
 
+  ensureProcurementVersionBackfill_(sheet, headers);
   ensureProcurementIdentifierMigration_(sheet, headers);
   return headers;
 }
@@ -4498,22 +5209,19 @@ function ensureProcurementIdentifierMigration_(sheet, headers, force) {
     updatedYears: 0
   };
 
-  let lock = null;
+  // Semua jalur web read/write sudah memegang ScriptLock sebelum memanggil
+  // metadata migration. Jangan mengambil ScriptLock kedua di sini.
   try {
-    lock = LockService.getScriptLock();
-    if (!lock.tryLock(5000)) {
-      return { skipped: true, locked: true, updatedIds: 0, updatedYears: 0 };
-    }
-    if (!force && properties.getProperty(key) === "1") {
-      return { skipped: true, updatedIds: 0, updatedYears: 0 };
-    }
     const result = backfillProcurementIdentifiers_(sheet, headers);
+    if (result.updatedIds || result.updatedYears) {
+      bumpSheetRevision_(sheet.getName());
+    }
     properties.setProperty(key, "1");
     return result;
-  } finally {
-    if (lock) {
-      try { lock.releaseLock(); } catch (ignore) {}
-    }
+  } catch (migrationError) {
+    // Invalidate snapshots even if a multi-column migration only partly wrote.
+    bumpSheetRevision_(sheet.getName());
+    throw migrationError;
   }
 }
 
@@ -4712,35 +5420,66 @@ function mergeImportProcurementRow_(oldRow, incomingRow) {
   return applyProcurementDerivedRoundState_(result);
 }
 
-function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber) {
+function ensureUniqueProcurementPR_(sheet, noPR, assignDate, excludedRowNumber, statusPR) {
   const values = sheet.getDataRange().getDisplayValues();
   if (!values.length) return;
   const headers = values[0].map(function (v) { return String(v || "").trim(); });
   const prColumn = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const assignColumn = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const statusColumn = findHeaderIndex_(headers, ["Status PR"]);
   if (prColumn < 0 || assignColumn < 0) return;
-  const key = procurementBusinessKey_(noPR, assignDate);
+  const key = procurementBusinessKey_(noPR, assignDate, statusPR);
   for (let index = 1; index < values.length; index++) {
     if (index + 1 === Number(excludedRowNumber || 0)) continue;
     const rowPR = String(values[index][prColumn] || "").trim();
+    if (!rowPR) continue;
     const rowDate = values[index][assignColumn];
-    if (!rowPR || !rowDate) continue;
+    const rowStatus = statusColumn >= 0 ? values[index][statusColumn] : "";
     try {
-      if (procurementBusinessKey_(rowPR, rowDate) === key) {
-        throw new Error("No PR '" + noPR + "' untuk tahun " + procurementYearFromAssignDate_(assignDate) + " sudah digunakan.");
+      if (procurementBusinessKey_(rowPR, rowDate, rowStatus) === key) {
+        const yearLabel = String(assignDate == null ? "" : assignDate).trim()
+          ? procurementYearFromAssignDate_(assignDate)
+          : "tanpa Assign Date";
+        throw new Error("No PR '" + noPR + "' untuk " + yearLabel + " sudah digunakan.");
       }
     } catch (error) {
       if (String(error && error.message || "").indexOf("sudah digunakan") >= 0) throw error;
+      if (normalizeProcurementPR_(rowPR) === normalizeProcurementPR_(noPR)) {
+        throw new Error(
+          "No PR '" + noPR + "' sudah ada pada data lama dengan Assign PR Date yang tidak valid. " +
+          "Perbaiki record lama sebelum menambah atau mengubah No PR ini."
+        );
+      }
+    }
+  }
+}
+
+function ensureUniqueProcurementId_(sheet, procurementId, excludedRowNumber) {
+  const targetId = String(procurementId || "").trim();
+  if (!targetId) throw new Error("Procurement ID wajib dibuat oleh server.");
+  const values = sheet.getDataRange().getDisplayValues();
+  if (!values.length) return;
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const idColumn = findHeaderIndex_(headers, ["Procurement ID"]);
+  if (idColumn < 0) throw new Error("Kolom Procurement ID tidak ditemukan.");
+  for (let index = 1; index < values.length; index++) {
+    if (index + 1 === Number(excludedRowNumber || 0)) continue;
+    if (String(values[index][idColumn] || "").trim() === targetId) {
+      throw new Error("Procurement ID sudah digunakan. Silakan ulangi proses.");
     }
   }
 }
 
 function currentActorEmail_(payload) {
-  return String(
-    Session.getActiveUser().getEmail() ||
-    readFirstPresent_(payload || {}, ["updatedBy", "ownerEmail", "Owner Email", "Email Perusahaan"]) ||
-    ""
-  ).trim().toLowerCase();
+  const profile = getCurrentUserProfile_() || {};
+  const sessionEmail = Session.getActiveUser().getEmail() || "";
+  // Dalam production identitas audit hanya boleh berasal dari sesi terverifikasi,
+  // bukan dari field updatedBy/ownerEmail yang dikirim browser.
+  const developmentFallback = ROLE_ENFORCEMENT_ENABLED
+    ? ""
+    : readFirstPresent_(payload || {}, ["updatedBy", "ownerEmail", "Owner Email", "Email Perusahaan"]);
+  return String(profile.email || sessionEmail || developmentFallback || "")
+    .trim().toLowerCase();
 }
 
 function valueByHeader_(row, headers, header) {
@@ -4844,18 +5583,219 @@ function procurementImportMutationCacheKey_(actorEmail, mutationId) {
   return "PROC_IMPORT_" + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "").slice(0, 40);
 }
 
-function readProcurementImportReceipt_(actorEmail, mutationId) {
-  const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
-  if (!key) return null;
-  const raw = CacheService.getScriptCache().get(key);
-  if (!raw) return null;
-  try { return JSON.parse(raw); } catch (_) { return null; }
+function procurementImportPayloadFingerprint_(rows) {
+  const canonicalRows = (Array.isArray(rows) ? rows : []).map(function (row) {
+    const source = row && typeof row === "object" ? row : {};
+    const canonical = {};
+    Object.keys(source).sort().forEach(function (key) {
+      canonical[key] = source[key];
+    });
+    return canonical;
+  });
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify(canonicalRows),
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 
-function rememberProcurementImportReceipt_(actorEmail, mutationId, result) {
+function ensureProcurementImportLedgerSheet_() {
+  const spreadsheet = getSpreadsheet_(DEFAULT_SHEET_NAME);
+  let sheet = spreadsheet.getSheetByName(PROCUREMENT_IMPORT_LEDGER_SHEET_NAME);
+  if (!sheet) sheet = spreadsheet.insertSheet(PROCUREMENT_IMPORT_LEDGER_SHEET_NAME);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, PROCUREMENT_IMPORT_LEDGER_HEADERS.length).setValues([PROCUREMENT_IMPORT_LEDGER_HEADERS]);
+    try { sheet.setFrozenRows(1); } catch (ignore) {}
+    try { sheet.hideSheet(); } catch (ignore) {}
+    return sheet;
+  }
+  const lastColumn = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0]
+    .map(function (value) { return String(value || "").trim(); });
+  const missing = PROCUREMENT_IMPORT_LEDGER_HEADERS.filter(function (header) {
+    return findHeaderIndex_(headers, [header]) < 0;
+  });
+  if (missing.length) sheet.getRange(1, headers.length + 1, 1, missing.length).setValues([missing]);
+  return sheet;
+}
+
+function findProcurementImportLedgerRecord_(actorEmail, mutationId) {
+  const sheet = ensureProcurementImportLedgerSheet_();
+  const range = sheet.getDataRange();
+  const values = range.getValues();
+  const headers = range.getDisplayValues()[0] || [];
+  if (values.length < 2) return { sheet: sheet, headers: headers, rowNumber: 0, row: null };
+  const keyIndex = findHeaderIndex_(headers, ["Mutation Key"]);
+  if (keyIndex < 0) throw new Error("Kolom Mutation Key pada Smart Import Ledger tidak ditemukan.");
   const key = procurementImportMutationCacheKey_(actorEmail, mutationId);
-  if (!key) return;
-  CacheService.getScriptCache().put(key, JSON.stringify(result), 21600);
+  const matches = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][keyIndex] || "").trim() === key) matches.push(i + 1);
+  }
+  if (matches.length > 1) throw new Error("Smart Import Ledger memiliki ClientMutationId duplikat. Rekonsiliasi manual diperlukan.");
+  if (!matches.length) return { sheet: sheet, headers: headers, rowNumber: 0, row: null };
+  return { sheet: sheet, headers: headers, rowNumber: matches[0], row: values[matches[0] - 1] };
+}
+
+function procurementImportLedgerField_(record, header) {
+  if (!record || !record.row) return "";
+  const index = findHeaderIndex_(record.headers, [header]);
+  return index >= 0 ? record.row[index] : "";
+}
+
+function upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, patch) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  const headers = record.headers;
+  const row = record.row ? record.row.slice() : new Array(headers.length).fill("");
+  const values = Object.assign({
+    "Mutation Key": procurementImportMutationCacheKey_(actorEmail, mutationId),
+    "Actor Email": String(actorEmail || "").trim().toLowerCase(),
+    "Client Mutation ID": String(mutationId || "").trim(),
+    "Payload Fingerprint": String(payloadFingerprint || ""),
+    "Updated At": new Date()
+  }, patch || {});
+  if (!record.row) values["Created At"] = values["Created At"] || new Date();
+  Object.keys(values).forEach(function (header) {
+    const index = findHeaderIndex_(headers, [header]);
+    if (index >= 0) row[index] = values[header];
+  });
+  if (record.rowNumber) {
+    record.sheet.getRange(record.rowNumber, 1, 1, headers.length).setValues([sanitizeSpreadsheetRow_(row)]);
+    return record.rowNumber;
+  }
+  record.sheet.appendRow(sanitizeSpreadsheetRow_(row));
+  return record.sheet.getLastRow();
+}
+
+function beginProcurementImportMutation_(actorEmail, mutationId, payloadFingerprint, baseRevision) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  if (record.row) {
+    const stored = {
+      payloadFingerprint: String(procurementImportLedgerField_(record, "Payload Fingerprint") || ""),
+      status: String(procurementImportLedgerField_(record, "Status") || "").trim().toUpperCase()
+    };
+    if (stored.payloadFingerprint !== payloadFingerprint) {
+      throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
+    }
+    if (stored.status === "COMMITTED") {
+      return { replayed: true, result: JSON.parse(String(procurementImportLedgerField_(record, "Result JSON") || "{}")) };
+    }
+  }
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "PROCESSING", "Base Revision": Number(baseRevision),
+    "Target Revision": "", "Prepared Keys JSON": "", "Result JSON": "", "Error Message": ""
+  });
+  return { replayed: false };
+}
+
+function procurementImportPreparedKeysFingerprint_(keys) {
+  const canonicalKeys = (Array.isArray(keys) ? keys : []).map(function (key) {
+    return String(key || "").trim();
+  }).sort();
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify(canonicalKeys),
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
+function markPreparedProcurementImport_(actorEmail, mutationId, payloadFingerprint, baseRevision, targetRevision, preparedKeys, plannedResult) {
+  const keys = Array.isArray(preparedKeys) ? preparedKeys : [];
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "PREPARED",
+    "Base Revision": Number(baseRevision),
+    "Target Revision": Number(targetRevision),
+    "Prepared Key Count": keys.length,
+    "Prepared Keys Fingerprint": procurementImportPreparedKeysFingerprint_(keys),
+    "Result JSON": JSON.stringify(plannedResult || {}),
+    "Error Message": ""
+  });
+}
+
+function rememberProcurementImportReceipt_(actorEmail, mutationId, result, payloadFingerprint) {
+  upsertProcurementImportLedgerRecord_(actorEmail, mutationId, payloadFingerprint, {
+    "Status": "COMMITTED",
+    "Target Revision": Number(result && result.revision || 0),
+    "Result JSON": JSON.stringify(result || {}),
+    "Error Message": ""
+  });
+}
+
+function reconcilePreparedProcurementImport_(record, actorEmail, mutationId, payloadFingerprint, procurementSheet) {
+  if (!procurementSheet) throw new Error("Smart Import terhenti pada tahap penulisan. Rekonsiliasi diperlukan sebelum retry.");
+  const baseRevision = Number(procurementImportLedgerField_(record, "Base Revision"));
+  const targetRevision = Number(procurementImportLedgerField_(record, "Target Revision"));
+  const expectedKeyCount = Number(procurementImportLedgerField_(record, "Prepared Key Count"));
+  const expectedKeysFingerprint = String(procurementImportLedgerField_(record, "Prepared Keys Fingerprint") || "");
+  const plannedResult = JSON.parse(String(procurementImportLedgerField_(record, "Result JSON") || "{}"));
+  if (!Number.isSafeInteger(expectedKeyCount) || expectedKeyCount < 1 || !expectedKeysFingerprint ||
+      !Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(targetRevision)) {
+    throw new Error("Smart Import Ledger tidak memiliki metadata rekonsiliasi yang lengkap.");
+  }
+
+  const values = procurementSheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(function (value) { return String(value || "").trim(); });
+  const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
+  const assignIndex = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
+  const mutationIndex = findHeaderIndex_(headers, ["Last Import Mutation ID"]);
+  if (prIndex < 0 || assignIndex < 0 || mutationIndex < 0) {
+    throw new Error("Kolom rekonsiliasi Smart Import tidak tersedia pada Procurement.");
+  }
+
+  const markedKeys = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i][mutationIndex] || "").trim() !== mutationId) continue;
+    const businessKey = importMatchKey_(values[i][prIndex], values[i][assignIndex]) ||
+      (idIndex >= 0 && String(values[i][idIndex] || "").trim()
+        ? "ID|" + String(values[i][idIndex]).trim()
+        : "");
+    if (businessKey) markedKeys.push(businessKey);
+  }
+  const markedCount = markedKeys.length;
+  const allMarkersMatch = markedCount === expectedKeyCount &&
+    procurementImportPreparedKeysFingerprint_(markedKeys) === expectedKeysFingerprint;
+
+  const currentRevision = getSheetRevision_(procurementSheet.getName());
+  if (allMarkersMatch) {
+    if (currentRevision === baseRevision) bumpSheetRevision_(procurementSheet.getName());
+    else if (currentRevision < targetRevision) {
+      throw new Error("Revision Procurement tidak konsisten dengan marker Smart Import. Rekonsiliasi manual diperlukan.");
+    }
+    plannedResult.revision = targetRevision;
+    rememberProcurementImportReceipt_(actorEmail, mutationId, plannedResult, payloadFingerprint);
+    return plannedResult;
+  }
+  if (markedCount === 0 && currentRevision === baseRevision) return null;
+  throw new Error("Smart Import terhenti dengan hasil penulisan yang belum dapat dipastikan. Operasi diblokir agar tidak menggandakan data; diperlukan rekonsiliasi manual.");
+}
+
+function readProcurementImportReceipt_(actorEmail, mutationId, payloadFingerprint, procurementSheet) {
+  const record = findProcurementImportLedgerRecord_(actorEmail, mutationId);
+  if (!record.row) return null;
+  const stored = {
+    payloadFingerprint: String(procurementImportLedgerField_(record, "Payload Fingerprint") || ""),
+    status: String(procurementImportLedgerField_(record, "Status") || "").trim().toUpperCase(),
+    resultJson: String(procurementImportLedgerField_(record, "Result JSON") || "")
+  };
+  if (stored.payloadFingerprint !== payloadFingerprint) {
+    throw new Error("ClientMutationId sudah digunakan untuk payload Smart Import yang berbeda.");
+  }
+  if (stored.status === "COMMITTED") return stored.resultJson ? JSON.parse(stored.resultJson) : null;
+  if (stored.status === "FAILED") return null;
+
+  const baseRevision = Number(procurementImportLedgerField_(record, "Base Revision"));
+  const currentRevision = procurementSheet ? getSheetRevision_(procurementSheet.getName()) : baseRevision;
+  if (stored.status === "PREPARED") {
+    return reconcilePreparedProcurementImport_(record, actorEmail, mutationId, payloadFingerprint, procurementSheet);
+  }
+  if (stored.status === "PROCESSING" && currentRevision === baseRevision) return null;
+  if (stored.status === "PROCESSING") {
+    throw new Error("Smart Import dengan ClientMutationId ini terhenti setelah Revision berubah. Rekonsiliasi diperlukan sebelum retry.");
+  }
+  throw new Error("Status Smart Import Ledger tidak dikenali. Rekonsiliasi manual diperlukan.");
 }
 
 /**
@@ -4868,31 +5808,29 @@ function rememberProcurementImportReceipt_(actorEmail, mutationId, result) {
  */
 function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMutationId) {
   const actor = getRequiredImportActorProfile_();
-  const previousReceipt = readProcurementImportReceipt_(actor.email, clientMutationId);
+  const incomingRows = Array.isArray(rows) ? rows : [];
+  const mutationId = String(clientMutationId || "").trim();
+  if (!mutationId) throw new Error("ClientMutationId wajib diisi untuk Smart Import.");
+  const payloadFingerprint = procurementImportPayloadFingerprint_(incomingRows);
+  const headers = ensureProcurementMetadataColumns_(sheet);
+  const currentRevision = getSheetRevision_(sheet.getName());
+  const previousReceipt = readProcurementImportReceipt_(actor.email, mutationId, payloadFingerprint, sheet);
   if (previousReceipt) {
     previousReceipt.replayed = true;
     return previousReceipt;
   }
 
-  const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
-
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang atau ulangi Smart Import.",
-      currentRevision: currentRevision
-    };
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Smart Import Procurement");
+  if (revisionConflict) return revisionConflict;
+  const ledgerStart = beginProcurementImportMutation_(actor.email, mutationId, payloadFingerprint, currentRevision);
+  if (ledgerStart.replayed) {
+    ledgerStart.result.replayed = true;
+    return ledgerStart.result;
   }
 
   const isBuyer = actor.role === "BUYER";
-  const incomingRows = Array.isArray(rows) ? rows : [];
   if (!incomingRows.length) throw new Error("Tidak ada baris Procurement untuk diimpor.");
 
-  const headers = ensureProcurementMetadataColumns_(sheet);
   const lastRow = Math.max(sheet.getLastRow(), 1);
   const lastColumn = headers.length;
   const existingRawRows = lastRow > 1
@@ -4904,7 +5842,10 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
   const prIndex = findHeaderIndex_(headers, ["No PR", "PR No", "PR Number"]);
   const assignIndex = findHeaderIndex_(headers, ["Assign PR Date", "Assign PR", "Assign Date"]);
 
-  const existingByKey = {};
+  const existingByKey = Object.create(null);
+  const existingDuplicateKeys = [];
+  const existingIds = Object.create(null);
+  const idIndex = findHeaderIndex_(headers, ["Procurement ID"]);
   existingDisplayRows.forEach(function (displayRow, index) {
     const object = {};
     headers.forEach(function (header, columnIndex) {
@@ -4913,13 +5854,32 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     const noPR = prIndex >= 0 ? String(displayRow[prIndex] || "").trim() : "";
     const assignDate = assignIndex >= 0 ? displayRow[assignIndex] : "";
     const key = importMatchKey_(noPR, assignDate);
-    if (key && !existingByKey[key]) {
-      existingByKey[key] = { index: index, rowNumber: index + 2, object: object };
+    if (!key) return;
+    if (existingByKey[key]) {
+      existingDuplicateKeys.push(noPR || key);
+      return;
     }
+    const existingId = idIndex >= 0 ? String(displayRow[idIndex] || "").trim() : "";
+    if (existingId) {
+      if (existingIds[existingId]) {
+        throw new Error("Smart Import dibatalkan karena Procurement ID duplikat ditemukan: " + existingId);
+      }
+      existingIds[existingId] = true;
+    }
+    existingByKey[key] = { index: index, rowNumber: index + 2, object: object };
   });
+  if (existingDuplicateKeys.length) {
+    throw new Error(
+      "Smart Import dibatalkan karena sheet sudah memiliki No PR/tahun duplikat: " +
+      existingDuplicateKeys.slice(0, 10).join(", ") +
+      (existingDuplicateKeys.length > 10 ? " dan lainnya." : ".") +
+      " Perbaiki duplikasi terlebih dahulu."
+    );
+  }
 
   const ownershipConflicts = [];
   const prepared = [];
+  const generatedImportIds = Object.create(null);
   const seenBatchKeys = {};
   const invalidRows = [];
   const duplicateRows = [];
@@ -4983,9 +5943,12 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     merged["PR Year"] = prYear;
 
     const generatedId = "PROC-" + Utilities.getUuid();
-    merged["Procurement ID"] = existingEntry
-      ? (old["Procurement ID"] || generatedId)
-      : generatedId;
+    const retainedId = String(old["Procurement ID"] || "").trim();
+    if (!retainedId && (existingIds[generatedId] || generatedImportIds[generatedId])) {
+      throw new Error("Smart Import menghasilkan Procurement ID duplikat. Ulangi proses.");
+    }
+    if (!retainedId) generatedImportIds[generatedId] = true;
+    merged["Procurement ID"] = existingEntry ? (retainedId || generatedId) : generatedId;
 
     // Identitas Buyer tidak dipercaya dari file Excel. Buyer selalu memakai
     // akun aktif. Admin mempertahankan Buyer lama pada UPDATE; untuk baris NEW,
@@ -5006,6 +5969,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     merged["Created By"] = old["Created By"] || actor.email;
     merged["Updated At"] = now;
     merged["Updated By"] = actor.email;
+    merged["Last Import Mutation ID"] = mutationId;
     applyProcurementDerivedRoundState_(merged);
 
     prepared.push({
@@ -5039,7 +6003,7 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
       ownerEmail: actor.email,
       revision: currentRevision
     };
-    rememberProcurementImportReceipt_(actor.email, clientMutationId, noChangeResult);
+    rememberProcurementImportReceipt_(actor.email, mutationId, noChangeResult, payloadFingerprint);
     return noChangeResult;
   }
 
@@ -5064,18 +6028,37 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     }
   });
 
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  if (finalRows.length) {
-    sheet.getRange(2, 1, finalRows.length, headers.length).setValues(finalRows);
-    forceTextColumns_(sheet, headers, 2, finalRows.length);
-    applyProcurementDateFormats_(sheet, headers, 2, finalRows.length);
-  }
-  if (lastRow > finalRows.length + 1) {
-    sheet.getRange(finalRows.length + 2, 1, lastRow - finalRows.length - 1, headers.length).clearContent();
-  }
-  sheet.setFrozenRows(1);
+  const plannedResult = {
+    success: true,
+    message: "Smart Import berhasil. Kunci sama diperbarui dan data ganda dilewati.",
+    importedCount: prepared.length,
+    addedCount: addedCount,
+    updatedCount: updatedCount,
+    unchangedCount: unchangedCount,
+    duplicateFileCount: duplicateRows.length,
+    invalidCount: invalidRows.length,
+    totalRowCount: finalRows.length,
+    ownerName: actor.name,
+    ownerEmail: actor.email,
+    revision: currentRevision + 1,
+    formattingWarning: ""
+  };
+  markPreparedProcurementImport_(
+    actor.email, mutationId, payloadFingerprint, currentRevision, currentRevision + 1,
+    prepared.map(function (item) { return item.businessKey; }), plannedResult
+  );
 
+  replaceSheetContentsSafely_(sheet, headers, finalRows);
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  if (finalRows.length) {
+    try {
+      forceTextColumns_(sheet, headers, 2, finalRows.length);
+      applyProcurementDateFormats_(sheet, headers, 2, finalRows.length);
+    } catch (formatError) {
+      formattingWarning = errorMessage_(formatError);
+    }
+  }
   const result = {
     success: true,
     message: "Smart Import berhasil. Kunci sama diperbarui dan data ganda dilewati.",
@@ -5088,62 +6071,92 @@ function importProcurementRowsByBuyer_(sheet, rows, expectedRevision, clientMuta
     totalRowCount: finalRows.length,
     ownerName: actor.name,
     ownerEmail: actor.email,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
-  rememberProcurementImportReceipt_(actor.email, clientMutationId, result);
+  rememberProcurementImportReceipt_(actor.email, mutationId, result, payloadFingerprint);
   return result;
 }
 
 function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
-  const currentRevision = getSheetRevision_(sheet.getName());
-  const suppliedRevision = expectedRevision === "" || expectedRevision == null
-    ? null
-    : Number(expectedRevision);
-
-  if (suppliedRevision !== null && suppliedRevision !== currentRevision) {
-    return {
-      success: false,
-      conflict: true,
-      message: "Data Procurement berubah sejak halaman dibuka. Muat ulang sebelum Import atau All Clear.",
-      currentRevision: currentRevision
-    };
-  }
+  const revisionConflict = expectedRevisionConflict_(sheet.getName(), expectedRevision, "Procurement replacement");
+  if (revisionConflict) return revisionConflict;
 
   const headers = ensureProcurementMetadataColumns_(sheet);
   const existingValues = sheet.getDataRange().getDisplayValues();
-  const existingByPR = {};
-  if (existingValues.length > 1) {
-    const currentHeaders = existingValues[0].map(function (v) { return String(v || "").trim(); });
-    const prIndex = findHeaderIndex_(currentHeaders, ["No PR", "PR No", "PR Number"]);
-    const assignIndex = findHeaderIndex_(currentHeaders, ["Assign PR Date", "Assign PR", "Assign Date"]);
-    existingValues.slice(1).forEach(function (row) {
-      const noPR = prIndex >= 0 ? String(row[prIndex] || "").trim() : "";
-      const assignDate = assignIndex >= 0 ? row[assignIndex] : "";
-      if (!noPR || !assignDate) return;
-      let key;
-      try { key = procurementBusinessKey_(noPR, assignDate); } catch (ignoreInvalidExistingDate) { return; }
-      const obj = {};
-      currentHeaders.forEach(function (header, i) { if (header) obj[header] = row[i]; });
-      existingByPR[key] = obj;
-    });
-  }
+  const currentHeaders = existingValues.length
+    ? existingValues[0].map(function (value) { return String(value || "").trim(); })
+    : headers.slice();
+  const prIndex = findHeaderIndex_(currentHeaders, ["No PR", "PR No", "PR Number"]);
+  const assignIndex = findHeaderIndex_(currentHeaders, ["Assign PR Date", "Assign PR", "Assign Date"]);
+  const statusIndex = findHeaderIndex_(currentHeaders, ["Status PR"]);
+  const idIndex = findHeaderIndex_(currentHeaders, ["Procurement ID"]);
+  const existingByPR = Object.create(null);
+  const existingIds = Object.create(null);
 
-  const now = new Date().toISOString();
+  existingValues.slice(1).forEach(function (displayRow, rowIndex) {
+    const noPR = prIndex >= 0 ? String(displayRow[prIndex] || "").trim() : "";
+    if (!noPR) return;
+    const assignDate = assignIndex >= 0 ? displayRow[assignIndex] : "";
+    const statusPR = statusIndex >= 0 ? displayRow[statusIndex] : "";
+    const key = procurementBusinessKey_(noPR, assignDate, statusPR);
+    if (existingByPR[key]) {
+      throw new Error("Sheet Procurement sudah memiliki duplikasi No PR/tahun: " + noPR + ". Perbaiki data duplikat sebelum replacement.");
+    }
+    const object = {};
+    currentHeaders.forEach(function (header, columnIndex) {
+      if (header) object[header] = displayRow[columnIndex];
+    });
+    existingByPR[key] = object;
+
+    const existingId = idIndex >= 0 ? String(displayRow[idIndex] || "").trim() : "";
+    if (existingId) {
+      if (existingIds[existingId]) throw new Error("Procurement ID duplikat ditemukan: " + existingId);
+      existingIds[existingId] = true;
+    }
+  });
+
+  const profile = getCurrentUserProfile_() || {};
   const actor = currentActorEmail_({});
+  const isSuperAdmin = normalizeRole_(profile.role) === "SUPER_ADMIN";
+  const now = new Date().toISOString();
+  const seenKeys = Object.create(null);
+  const seenIds = Object.create(null);
   const normalized = (Array.isArray(rows) ? rows : []).map(function (incoming) {
     const row = Object.assign({}, incoming || {});
     const noPR = String(row["No PR"] || row.noPR || "").trim();
+    if (!noPR) throw new Error("Replacement dibatalkan: setiap baris wajib memiliki No PR.");
+
     const assignDate = procurementAssignDateFromObject_(row);
-    const prYear = procurementYearFromAssignDate_(assignDate);
-    const old = existingByPR[procurementBusinessKey_(noPR, assignDate)] || {};
-    row["PR Year"] = prYear;
-    row["Procurement ID"] = row["Procurement ID"] || old["Procurement ID"] || ("PROC-" + Utilities.getUuid());
-    row["Owner Name"] = row["Owner Name"] || old["Owner Name"] || "";
-    row["Owner NIP"] = row["Owner NIP"] || old["Owner NIP"] || "";
-    row["Owner Email"] = row["Owner Email"] || old["Owner Email"] || "";
-    row["Version"] = Number(old["Version"] || row["Version"] || 0) + 1;
-    row["Created At"] = old["Created At"] || row["Created At"] || now;
-    row["Created By"] = old["Created By"] || row["Created By"] || actor;
+    const statusPR = String(row["Status PR"] || row.statuspr || "").trim();
+    const key = procurementBusinessKey_(noPR, assignDate, statusPR);
+    if (seenKeys[key]) {
+      throw new Error("Replacement dibatalkan: No PR/tahun duplikat dalam payload (" + noPR + ").");
+    }
+    seenKeys[key] = true;
+
+    const old = existingByPR[key] || {};
+    const oldId = String(old["Procurement ID"] || "").trim();
+    const procurementId = oldId || ("PROC-" + Utilities.getUuid());
+    if ((!oldId && existingIds[procurementId]) || seenIds[procurementId]) {
+      throw new Error("Procurement ID duplikat ditemukan dalam replacement.");
+    }
+    seenIds[procurementId] = true;
+
+    row["No PR"] = noPR;
+    row["PR Year"] = String(assignDate == null ? "" : assignDate).trim()
+      ? procurementYearFromAssignDate_(assignDate)
+      : "";
+    row["Procurement ID"] = procurementId;
+    row["Owner Name"] = old["Owner Name"] ||
+      (isSuperAdmin ? String(row["Owner Name"] || "").trim() : String(profile.name || "").trim());
+    row["Owner NIP"] = old["Owner NIP"] ||
+      (isSuperAdmin ? String(row["Owner NIP"] || "").trim() : "");
+    row["Owner Email"] = old["Owner Email"] ||
+      (isSuperAdmin ? String(row["Owner Email"] || "").trim().toLowerCase() : actor);
+    row["Version"] = oldId ? Number(old["Version"] || 1) + 1 : 1;
+    row["Created At"] = old["Created At"] || now;
+    row["Created By"] = old["Created By"] || actor;
     row["Updated At"] = now;
     row["Updated By"] = actor;
     applyProcurementDerivedRoundState_(row);
@@ -5157,22 +6170,23 @@ function replaceProcurementRowsSafely_(sheet, rows, expectedRevision) {
     });
   });
 
-  const lastRow = Math.max(sheet.getLastRow(), 1);
-  const lastColumn = Math.max(sheet.getLastColumn(), headers.length, 1);
-  sheet.getRange(1, 1, lastRow, lastColumn).clearContent();
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  if (values.length) {
-    forceTextColumns_(sheet, headers, 2, values.length);
-    sheet.getRange(2, 1, values.length, headers.length).setValues(values.map(sanitizeSpreadsheetRow_));
-    applyProcurementDateFormats_(sheet, headers, 2, values.length);
-  }
-  sheet.setFrozenRows(1);
+  replaceSheetContentsSafely_(sheet, headers, values);
   const revision = bumpSheetRevision_(sheet.getName());
+  let formattingWarning = "";
+  if (values.length) {
+    try {
+      forceTextColumns_(sheet, headers, 2, values.length);
+      applyProcurementDateFormats_(sheet, headers, 2, values.length);
+    } catch (formatError) {
+      formattingWarning = errorMessage_(formatError);
+    }
+  }
   return {
     success: true,
     message: values.length ? "Import Procurement berhasil disimpan dengan perlindungan revisi." : "Semua data Procurement berhasil dihapus.",
     rowCount: values.length,
-    revision: revision
+    revision: revision,
+    formattingWarning: formattingWarning
   };
 }
 
@@ -5200,8 +6214,9 @@ function spreadsheetGroupForSheet_(sheetName) {
       name === String(VENDOR_REQUESTS_SHEET_NAME).toLowerCase() ||
       name === String(REBID_REQUEST_SHEET_NAME).toLowerCase()) return "OPERATION";
 
-  // Admin, Company, dan Contract Management tetap berada di Core Master.
-  // Agreement Tracker secara eksplisit dirutekan ke spreadsheet AGREEMENT di atas.
+  // Admin dan Company tetap berada di Core Master.
+// Agreement Tracker menjadi canonical storage untuk Agreement/Contract.
+// Alias API lama "Contract" belum dipindahkan sampai compatibility migration selesai.
   return "CORE";
 }
 
@@ -5239,7 +6254,7 @@ function getSpreadsheet_(sheetNameOrGroup) {
 
 function testFourSpreadsheetRouting() {
   const expectedSheets = {
-    CORE: [DEFAULT_SHEET_NAME, DEFAULT_COMPANY_SHEET_NAME, "Contract"],
+    CORE: [DEFAULT_SHEET_NAME, DEFAULT_COMPANY_SHEET_NAME],
     OPERATION: [DOCUMENT_WORKSPACE_SHEET_NAME, VENDOR_REQUESTS_SHEET_NAME, REBID_REQUEST_SHEET_NAME],
     ACTIVITY: [AUDIT_LOG_SHEET_NAME, RECENT_ACTIVITY_SHEET_NAME],
     SECURITY: [USERS_SHEET_NAME],
@@ -5275,6 +6290,24 @@ function getSheetOrThrow_(sheetName) {
   }
 
   return sheet;
+}
+
+function getProcurementSheetOrThrow_(sheetName) {
+  const requested = String(sheetName || DEFAULT_SHEET_NAME).trim();
+  if (requested !== DEFAULT_SHEET_NAME) {
+    throw new Error("Aksi Procurement hanya boleh memproses sheet '" + DEFAULT_SHEET_NAME + "'.");
+  }
+  return getSheetOrThrow_(DEFAULT_SHEET_NAME);
+}
+
+function getCompanySheetOrThrow_(sheetName) {
+  const requested = String(sheetName || DEFAULT_COMPANY_SHEET_NAME).trim();
+  if (requested !== DEFAULT_COMPANY_SHEET_NAME) {
+    throw new Error(
+      "Aksi Company hanya boleh memproses sheet '" + DEFAULT_COMPANY_SHEET_NAME + "'."
+    );
+  }
+  return getSheetOrThrow_(DEFAULT_COMPANY_SHEET_NAME);
 }
 
 function getHeadersOrThrow_(sheet) {
@@ -5490,8 +6523,16 @@ function ensureProcurementDateMigration_(sheet) {
   const key = procurementDateMigrationKey_(sheet);
   if (properties.getProperty(key) === "1") return;
 
-  normalizeExistingProcurementDates_(sheet);
-  properties.setProperty(key, "1");
+  try {
+    const result = normalizeExistingProcurementDates_(sheet);
+    if (result && result.updatedCells) bumpSheetRevision_(sheet.getName());
+    properties.setProperty(key, "1");
+    return result;
+  } catch (migrationError) {
+    // A partially completed column migration must invalidate old snapshots.
+    bumpSheetRevision_(sheet.getName());
+    throw migrationError;
+  }
 }
 
 function normalizeExistingProcurementDates_(sheet) {
@@ -5790,6 +6831,698 @@ function jsonOutput_(object) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+
+/* =========================================================
+   SUPER ADMIN DIRECT SHEET ACCESS — READ-ONLY PREFLIGHT
+   This stage inventories the five database files and current sharing.
+   It deliberately performs no permission, protection, or trigger changes.
+========================================================= */
+function directEditDatabaseGroups_() {
+  return {
+    CORE: ["Admin", "Company"],
+    OPERATION: [DOCUMENT_WORKSPACE_SHEET_NAME, VENDOR_REQUESTS_SHEET_NAME, REBID_REQUEST_SHEET_NAME],
+    ACTIVITY: [AUDIT_LOG_SHEET_NAME, RECENT_ACTIVITY_SHEET_NAME],
+    SECURITY: [USERS_SHEET_NAME],
+    AGREEMENT: ["Agreement Tracker"]
+  };
+}
+
+function directEditSuperAdminEmail_() {
+  // Deployment menggunakan Execute as: Me. EffectiveUser mengidentifikasi
+  // akun yang menjalankan otoritas script; ActiveUser dapat kosong pada mode ini.
+  const effectiveEmail = String(Session.getEffectiveUser().getEmail() || "")
+    .trim()
+    .toLowerCase();
+  if (!effectiveEmail) {
+    throw new Error("Email akun pelaksana Apps Script tidak tersedia. Pastikan dijalankan oleh pemilik project.");
+  }
+
+  // Pastikan akun pelaksana benar-benar pemilik file project Apps Script,
+  // bukan sekadar editor yang memiliki akses ke editor script.
+  let ownerEmail = "";
+  try {
+    const scriptFile = DriveApp.getFileById(ScriptApp.getScriptId());
+    const owner = scriptFile.getOwner();
+    ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+  } catch (error) {
+    throw new Error("Tidak dapat memverifikasi pemilik project Apps Script: " + errorMessage_(error));
+  }
+
+  if (!ownerEmail) {
+    throw new Error("Pemilik project Apps Script tidak dapat diverifikasi. Untuk project di Shared Drive, konfigurasi Super Admin khusus diperlukan sebelum preflight.");
+  }
+  if (effectiveEmail !== ownerEmail) {
+    throw new Error("Preflight hanya dapat dijalankan oleh pemilik project Apps Script. Akun pelaksana tidak cocok dengan pemilik project.");
+  }
+
+  return ownerEmail;
+}
+
+function previewSuperAdminDirectEditAccess() {
+  // Direct spreadsheet administration is reserved for the Apps Script project owner.
+  // Application user roles in the Users sheet remain unchanged and continue to
+  // govern Buyer, Section Head, Department Head, and Vendor website access.
+  const requesterEmail = directEditSuperAdminEmail_();
+  const superAdminEmails = [requesterEmail];
+
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const file = DriveApp.getFileById(spreadsheet.getId());
+    let ownerEmail = "";
+    let editorEmails = [];
+    let viewerEmails = [];
+    let sharingAccess = "UNKNOWN";
+    let sharingPermission = "UNKNOWN";
+    const accessErrors = [];
+
+    try {
+      const owner = file.getOwner();
+      ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+    } catch (error) {
+      accessErrors.push("Owner: " + errorMessage_(error));
+    }
+    try {
+      editorEmails = file.getEditors().map(function (user) {
+        return String(user.getEmail() || "").trim().toLowerCase();
+      }).filter(Boolean).sort();
+    } catch (error) {
+      accessErrors.push("Editors: " + errorMessage_(error));
+    }
+    try {
+      viewerEmails = file.getViewers().map(function (user) {
+        return String(user.getEmail() || "").trim().toLowerCase();
+      }).filter(Boolean).sort();
+    } catch (error) {
+      accessErrors.push("Viewers: " + errorMessage_(error));
+    }
+    try { sharingAccess = String(file.getSharingAccess()); }
+    catch (error) { accessErrors.push("Sharing access: " + errorMessage_(error)); }
+    try { sharingPermission = String(file.getSharingPermission()); }
+    catch (error) { accessErrors.push("Sharing permission: " + errorMessage_(error)); }
+
+    const effectiveEditors = Array.from(new Set(editorEmails.concat(ownerEmail ? [ownerEmail] : [])));
+    const nonSuperAdminEditors = effectiveEditors.filter(function (email) {
+      return superAdminEmails.indexOf(email) < 0;
+    });
+    const missingSuperAdminEditors = superAdminEmails.filter(function (email) {
+      return effectiveEditors.indexOf(email) < 0;
+    });
+    const broadSharing = /DOMAIN|ANYONE/i.test(sharingAccess);
+    const broadEditSharing = broadSharing && /EDIT/i.test(sharingPermission);
+
+    const actualSheets = spreadsheet.getSheets().map(function (sheet) {
+      const sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+      const rangeProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE) || [];
+      return {
+        name: sheet.getName(),
+        sheetId: sheet.getSheetId(),
+        hidden: sheet.isSheetHidden(),
+        sheetProtectionCount: sheetProtections.length,
+        rangeProtectionCount: rangeProtections.length,
+        sheetProtectionEditors: sheetProtections.map(function (protection) {
+          return protection.getEditors().map(function (user) {
+            return String(user.getEmail() || "").trim().toLowerCase();
+          }).filter(Boolean).sort();
+        })
+      };
+    });
+    const expectedSheets = groups[group];
+    const missingSheets = expectedSheets.filter(function (name) {
+      return !actualSheets.some(function (item) { return item.name === name; });
+    });
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      ownerEmail: ownerEmail,
+      ownerIsSuperAdmin: Boolean(ownerEmail && superAdminEmails.indexOf(ownerEmail) >= 0),
+      fileEditors: editorEmails,
+      nonSuperAdminEditors: nonSuperAdminEditors,
+      missingSuperAdminFileEditors: missingSuperAdminEditors,
+      fileViewers: viewerEmails,
+      sharingAccess: sharingAccess,
+      sharingPermission: sharingPermission,
+      broadSharing: broadSharing,
+      broadEditSharing: broadEditSharing,
+      missingExpectedSheets: missingSheets,
+      sheets: actualSheets,
+      accessErrors: accessErrors
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    environment: APP_ENV,
+    requesterEmail: requesterEmail,
+    superAdminEmails: superAdminEmails,
+    databaseCount: databases.length,
+    databases: databases,
+    warning: "Preflight only. No Drive sharing, sheet protection, cell data, Script Properties, or triggers were changed."
+  };
+}
+
+/**
+ * Read-only audit of permissions granted on ancestor folders for all
+ * E-Procurement databases. Folder grants may propagate to contained files.
+ * This reports visible principals but does not expand Google Group membership.
+ */
+function previewSuperAdminInheritedAccess() {
+  const requesterEmail = directEditSuperAdminEmail_();
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+  const maxFoldersPerDatabase = 25;
+  const maxDepth = 10;
+
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const file = DriveApp.getFileById(spreadsheet.getId());
+    const queue = [];
+    const visited = {};
+    const parentFolders = [];
+    const accessErrors = [];
+    let traversalTruncated = false;
+
+    try {
+      const parents = file.getParents();
+      while (parents.hasNext()) queue.push({ folder: parents.next(), depth: 1 });
+    } catch (error) {
+      accessErrors.push("File parents: " + errorMessage_(error));
+    }
+
+    while (queue.length) {
+      if (parentFolders.length >= maxFoldersPerDatabase) {
+        traversalTruncated = true;
+        break;
+      }
+
+      const item = queue.shift();
+      const folder = item.folder;
+      const depth = item.depth;
+      if (depth > maxDepth) {
+        traversalTruncated = true;
+        continue;
+      }
+
+      let folderId = "";
+      try {
+        folderId = String(folder.getId() || "");
+      } catch (error) {
+        accessErrors.push("Folder ID: " + errorMessage_(error));
+        continue;
+      }
+      if (!folderId || visited[folderId]) continue;
+      visited[folderId] = true;
+
+      let folderName = "";
+      let ownerEmail = "";
+      let editorEmails = [];
+      let viewerEmails = [];
+      let sharingAccess = "UNKNOWN";
+      let sharingPermission = "UNKNOWN";
+      const folderErrors = [];
+
+      try { folderName = String(folder.getName() || ""); }
+      catch (error) { folderErrors.push("Name: " + errorMessage_(error)); }
+      try {
+        const owner = folder.getOwner();
+        ownerEmail = owner ? String(owner.getEmail() || "").trim().toLowerCase() : "";
+      } catch (error) {
+        folderErrors.push("Owner: " + errorMessage_(error));
+      }
+      try {
+        editorEmails = folder.getEditors().map(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase();
+        }).filter(Boolean).sort();
+      } catch (error) {
+        folderErrors.push("Editors: " + errorMessage_(error));
+      }
+      try {
+        viewerEmails = folder.getViewers().map(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase();
+        }).filter(Boolean).sort();
+      } catch (error) {
+        folderErrors.push("Viewers: " + errorMessage_(error));
+      }
+      try { sharingAccess = String(folder.getSharingAccess()); }
+      catch (error) { folderErrors.push("Sharing access: " + errorMessage_(error)); }
+      try { sharingPermission = String(folder.getSharingPermission()); }
+      catch (error) { folderErrors.push("Sharing permission: " + errorMessage_(error)); }
+
+      const effectiveEditors = Array.from(new Set(editorEmails.concat(ownerEmail ? [ownerEmail] : [])));
+      const nonSuperAdminEditors = effectiveEditors.filter(function (email) {
+        return email !== requesterEmail;
+      });
+      const broadSharing = /DOMAIN|ANYONE/i.test(sharingAccess);
+      const broadEditSharing = broadSharing && /EDIT/i.test(sharingPermission);
+
+      parentFolders.push({
+        folderName: folderName,
+        folderId: folderId,
+        depth: depth,
+        ownerEmail: ownerEmail,
+        folderEditors: editorEmails,
+        nonSuperAdminEditors: nonSuperAdminEditors,
+        folderViewers: viewerEmails,
+        sharingAccess: sharingAccess,
+        sharingPermission: sharingPermission,
+        broadSharing: broadSharing,
+        broadEditSharing: broadEditSharing,
+        accessErrors: folderErrors
+      });
+
+      try {
+        const ancestors = folder.getParents();
+        while (ancestors.hasNext()) queue.push({ folder: ancestors.next(), depth: depth + 1 });
+      } catch (error) {
+        accessErrors.push("Ancestors of " + (folderName || folderId) + ": " + errorMessage_(error));
+      }
+    }
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      parentFolderCount: parentFolders.length,
+      parentFolders: parentFolders,
+      traversalTruncated: traversalTruncated,
+      accessErrors: accessErrors
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    requesterEmail: requesterEmail,
+    databaseCount: databases.length,
+    databases: databases,
+    limitations: [
+      "This audit lists permissions visible on ancestor folders; it does not expand membership of Google Groups.",
+      "Shared Drive membership and organization-level policies may require a separate Drive administrator review.",
+      "No Drive sharing, folder permission, spreadsheet permission, sheet protection, cell data, Script Properties, or triggers were changed."
+    ]
+  };
+}
+
+function previewSuperAdminInheritedAccessJson() {
+  const result = previewSuperAdminInheritedAccess();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * Read-only plan for owner-only sheet protections across every actual tab.
+ * Includes legacy tabs such as CORE/Contract; no sheet or range is modified.
+ */
+function previewSuperAdminSheetProtectionPlan() {
+  const ownerEmail = directEditSuperAdminEmail_();
+  const groups = directEditDatabaseGroups_();
+  const databases = [];
+
+  Object.keys(groups).forEach(function (group) {
+    const spreadsheet = getSpreadsheet_(group);
+    const sheets = spreadsheet.getSheets().map(function (sheet) {
+      const sheetProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+      const rangeProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
+
+      const describeProtection = function (protection) {
+        let editors = [];
+        let domainCanEdit = false;
+        let warningOnly = false;
+        let description = "";
+        try {
+          editors = protection.getEditors().map(function (user) {
+            return String(user.getEmail() || "").trim().toLowerCase();
+          }).filter(Boolean).sort();
+        } catch (error) {
+          editors = ["<unable to read: " + errorMessage_(error) + ">"];
+        }
+        try { domainCanEdit = Boolean(protection.canDomainEdit()); }
+        catch (error) { domainCanEdit = null; }
+        try { warningOnly = Boolean(protection.isWarningOnly()); }
+        catch (error) { warningOnly = null; }
+        try { description = String(protection.getDescription() || ""); }
+        catch (error) { description = ""; }
+        return {
+          description: description,
+          warningOnly: warningOnly,
+          domainCanEdit: domainCanEdit,
+          editors: editors
+        };
+      };
+
+      return {
+        name: sheet.getName(),
+        sheetId: sheet.getSheetId(),
+        hidden: sheet.isSheetHidden(),
+        existingSheetProtectionCount: sheetProtections.length,
+        existingRangeProtectionCount: rangeProtections.length,
+        existingSheetProtections: sheetProtections.map(describeProtection),
+        existingRangeProtections: rangeProtections.map(describeProtection),
+        proposedProtection: {
+          enabled: true,
+          type: "SHEET",
+          warningOnly: false,
+          allowedEditorEmails: [ownerEmail],
+          domainEdit: false,
+          unprotectedRanges: []
+        }
+      };
+    });
+
+    databases.push({
+      group: group,
+      spreadsheetName: spreadsheet.getName(),
+      spreadsheetId: spreadsheet.getId(),
+      sheetCount: sheets.length,
+      sheets: sheets
+    });
+  });
+
+  return {
+    success: true,
+    readOnly: true,
+    changesApplied: false,
+    requesterEmail: ownerEmail,
+    databaseCount: databases.length,
+    totalSheetCount: databases.reduce(function (total, database) {
+      return total + database.sheetCount;
+    }, 0),
+    databases: databases,
+    warning: "This is a proposed protection plan only. No protection, permission, cell data, Script Properties, or trigger was changed."
+  };
+}
+
+function previewSuperAdminSheetProtectionPlanJson() {
+  const result = previewSuperAdminSheetProtectionPlan();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/* =========================================================
+   SUPER ADMIN SHEET PROTECTION — CONTROLLED APPLY / ROLLBACK
+   - Owner-only direct editing for every approved tab.
+   - Website writes continue through the Apps Script owner execution identity.
+   - Uses a ScriptLock, strict preflight, idempotent marker, verification,
+     and rollback of protections created by this invocation only.
+========================================================= */
+const SUPER_ADMIN_SHEET_PROTECTION_MARKER_ = "EProcurement: Super Admin Only";
+
+function superAdminProtectionExpectedSheets_() {
+  return {
+    CORE: ["Admin", "Contract", "Company"],
+    OPERATION: ["Procurement Workspace", "Vendor Requests", "Rebid Requests"],
+    ACTIVITY: ["Audit Log", "Recent Activity"],
+    SECURITY: ["Users"],
+    AGREEMENT: ["Agreement Tracker"]
+  };
+}
+
+function superAdminProtectionAssertOwnerInvocation_() {
+  const ownerEmail = directEditSuperAdminEmail_();
+  const activeEmail = String(Session.getActiveUser().getEmail() || "")
+    .trim()
+    .toLowerCase();
+  if (!activeEmail || activeEmail !== ownerEmail) {
+    throw new Error("Proteksi hanya boleh dijalankan langsung oleh pemilik project melalui Apps Script Editor. Identitas ActiveUser tidak cocok atau tidak tersedia.");
+  }
+  return ownerEmail;
+}
+
+function superAdminProtectionAssertPreflight_(ownerEmail) {
+  const expected = superAdminProtectionExpectedSheets_();
+  const expectedGroups = Object.keys(expected).sort();
+  const direct = previewSuperAdminDirectEditAccess();
+  if (!direct.success || direct.databaseCount !== expectedGroups.length) {
+    throw new Error("Direct-access preflight gagal atau jumlah database tidak sesuai.");
+  }
+
+  direct.databases.forEach(function (database) {
+    if (database.ownerEmail !== ownerEmail ||
+        database.nonSuperAdminEditors.length ||
+        database.fileViewers.length ||
+        database.broadSharing ||
+        database.broadEditSharing ||
+        database.missingExpectedSheets.length ||
+        database.accessErrors.length ||
+        database.sharingAccess !== "PRIVATE") {
+      throw new Error("Direct-access preflight tidak memenuhi syarat pada database " + database.group + ". Tidak ada proteksi yang diterapkan.");
+    }
+  });
+
+  const inherited = previewSuperAdminInheritedAccess();
+  if (!inherited.success || inherited.databaseCount !== expectedGroups.length) {
+    throw new Error("Inherited-access preflight gagal atau jumlah database tidak sesuai.");
+  }
+  inherited.databases.forEach(function (database) {
+    if (database.traversalTruncated || database.accessErrors.length) {
+      throw new Error("Pemeriksaan folder tidak lengkap pada database " + database.group + ".");
+    }
+    database.parentFolders.forEach(function (folder) {
+      if (folder.ownerEmail !== ownerEmail ||
+          folder.nonSuperAdminEditors.length ||
+          folder.folderViewers.length ||
+          folder.broadSharing ||
+          folder.broadEditSharing ||
+          folder.accessErrors.length ||
+          folder.sharingAccess !== "PRIVATE") {
+        throw new Error("Akses folder belum memenuhi syarat pada database " + database.group + ", folder " + folder.folderName + ".");
+      }
+    });
+  });
+
+  const plan = previewSuperAdminSheetProtectionPlan();
+  if (!plan.success || plan.databaseCount !== expectedGroups.length) {
+    throw new Error("Sheet-protection preview gagal atau jumlah database tidak sesuai.");
+  }
+
+  const seenGroups = [];
+  let actualSheetCount = 0;
+  plan.databases.forEach(function (database) {
+    seenGroups.push(database.group);
+    const expectedNames = expected[database.group];
+    if (!expectedNames) throw new Error("Database tidak dikenal dalam protection allowlist: " + database.group);
+    const actualNames = database.sheets.map(function (sheet) { return sheet.name; }).sort();
+    if (actualNames.join("|") !== expectedNames.slice().sort().join("|")) {
+      throw new Error("Struktur sheet berubah pada database " + database.group + ". Expected: " + expectedNames.join(", ") + "; actual: " + actualNames.join(", "));
+    }
+    database.sheets.forEach(function (sheet) {
+      if (sheet.existingRangeProtectionCount !== 0) {
+        throw new Error("Range protection ditemukan pada " + database.group + "/" + sheet.name + ". Perlu audit manual sebelum melanjutkan.");
+      }
+      if (sheet.existingSheetProtectionCount > 1) {
+        throw new Error("Lebih dari satu sheet protection ditemukan pada " + database.group + "/" + sheet.name + ".");
+      }
+      if (sheet.existingSheetProtectionCount === 1) {
+        const existing = sheet.existingSheetProtections[0];
+        if (existing.description !== SUPER_ADMIN_SHEET_PROTECTION_MARKER_ ||
+            existing.warningOnly !== false ||
+            existing.domainCanEdit !== false ||
+            existing.editors.some(function (email) { return email !== ownerEmail; })) {
+          throw new Error("Sheet protection yang sudah ada bukan proteksi terkelola yang sesuai pada " + database.group + "/" + sheet.name + ".");
+        }
+      }
+      actualSheetCount++;
+    });
+  });
+  if (seenGroups.sort().join("|") !== expectedGroups.join("|") || actualSheetCount !== 10) {
+    throw new Error("Jumlah atau identitas database/sheet tidak sesuai allowlist. Expected 10 sheet, actual " + actualSheetCount + ".");
+  }
+
+  return {
+    databaseCount: plan.databaseCount,
+    totalSheetCount: actualSheetCount,
+    environment: APP_ENV,
+    directAccessChecked: true,
+    inheritedAccessChecked: true,
+    protectionPlanChecked: true
+  };
+}
+
+function superAdminProtectionVerify_(sheet, ownerEmail) {
+  const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+  const managed = protections.filter(function (protection) {
+    return protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_;
+  });
+  if (managed.length !== 1 || protections.length !== 1) {
+    throw new Error("Proteksi terkelola tidak ditemukan secara unik pada sheet " + sheet.getName() + ".");
+  }
+  const protection = managed[0];
+  const unexpectedEditors = protection.getEditors().map(function (user) {
+    return String(user.getEmail() || "").trim().toLowerCase();
+  }).filter(function (email) {
+    return email && email !== ownerEmail;
+  });
+  if (protection.isWarningOnly() ||
+      protection.canDomainEdit() ||
+      protection.getUnprotectedRanges().length ||
+      unexpectedEditors.length) {
+    throw new Error("Verifikasi owner-only gagal pada sheet " + sheet.getName() + ".");
+  }
+  return true;
+}
+
+/**
+ * Apply owner-only protection to the approved 10 production tabs.
+ * Call from Apps Script Editor while signed in as the project owner.
+ * This function does not edit cell values, spreadsheet sharing, Script
+ * Properties, or triggers. Only protections created in this invocation
+ * are removed if any later step fails.
+ */
+function applySuperAdminSheetProtections_() {
+  const ownerEmail = superAdminProtectionAssertOwnerInvocation_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  const created = [];
+  let readiness;
+  try {
+    readiness = superAdminProtectionAssertPreflight_(ownerEmail);
+    const expected = superAdminProtectionExpectedSheets_();
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        if (!sheet) throw new Error("Sheet tidak ditemukan saat apply: " + group + "/" + sheetName);
+        const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+        const managed = protections.filter(function (protection) {
+          return protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_;
+        });
+        if (managed.length === 1 && protections.length === 1) {
+          superAdminProtectionVerify_(sheet, ownerEmail);
+          return;
+        }
+        if (protections.length) {
+          throw new Error("Proteksi non-terkelola ditemukan pada " + group + "/" + sheetName + ". Operasi dihentikan tanpa mengubah proteksi tersebut.");
+        }
+
+        const protection = sheet.protect();
+        created.push({ group: group, sheetName: sheetName, protection: protection });
+        protection.setDescription(SUPER_ADMIN_SHEET_PROTECTION_MARKER_);
+        protection.setWarningOnly(false);
+        if (protection.canDomainEdit()) protection.setDomainEdit(false);
+        protection.setUnprotectedRanges([]);
+        const removableEditors = protection.getEditors().filter(function (user) {
+          return String(user.getEmail() || "").trim().toLowerCase() !== ownerEmail;
+        });
+        if (removableEditors.length) protection.removeEditors(removableEditors);
+        superAdminProtectionVerify_(sheet, ownerEmail);
+      });
+    });
+    SpreadsheetApp.flush();
+
+    let verifiedSheetCount = 0;
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        superAdminProtectionVerify_(sheet, ownerEmail);
+        verifiedSheetCount++;
+      });
+    });
+    if (verifiedSheetCount !== 10) throw new Error("Verifikasi akhir tidak mencakup tepat 10 sheet.");
+
+    return {
+      success: true,
+      changesApplied: created.length > 0,
+      environment: APP_ENV,
+      requesterEmail: ownerEmail,
+      databaseCount: readiness.databaseCount,
+      totalSheetCount: verifiedSheetCount,
+      protectionsCreated: created.length,
+      protectionsAlreadyPresent: verifiedSheetCount - created.length,
+      verified: true,
+      message: "Proteksi Super Admin berhasil diterapkan dan diverifikasi."
+    };
+  } catch (error) {
+    const rollbackErrors = [];
+    for (let index = created.length - 1; index >= 0; index--) {
+      try { created[index].protection.remove(); }
+      catch (rollbackError) {
+        rollbackErrors.push(created[index].group + "/" + created[index].sheetName + ": " + errorMessage_(rollbackError));
+      }
+    }
+    SpreadsheetApp.flush();
+    throw new Error(
+      "Penerapan proteksi gagal: " + errorMessage_(error) +
+      ". Proteksi baru yang berhasil dibuat telah di-rollback. " +
+      (rollbackErrors.length ? "Rollback errors: " + rollbackErrors.join(" | ") : "Rollback proteksi baru selesai.")
+    );
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+/**
+ * Public editor wrapper. ActiveUser must be the Apps Script project owner,
+ * so other signed-in website users cannot invoke the mutating helper.
+ */
+function applySuperAdminSheetProtections() {
+  superAdminProtectionAssertOwnerInvocation_();
+  return applySuperAdminSheetProtections_();
+}
+
+/**
+ * Roll back only sheet protections carrying this module's exact marker.
+ * Existing/manual protections with any other description are never removed.
+ */
+function rollbackSuperAdminSheetProtections_() {
+  const ownerEmail = superAdminProtectionAssertOwnerInvocation_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  const removed = [];
+  const errors = [];
+  try {
+    const expected = superAdminProtectionExpectedSheets_();
+    Object.keys(expected).forEach(function (group) {
+      const spreadsheet = getSpreadsheet_(group);
+      expected[group].forEach(function (sheetName) {
+        const sheet = spreadsheet.getSheetByName(sheetName);
+        if (!sheet) throw new Error("Sheet tidak ditemukan saat rollback: " + group + "/" + sheetName);
+        const protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+        protections.forEach(function (protection) {
+          if (protection.getDescription() === SUPER_ADMIN_SHEET_PROTECTION_MARKER_) {
+            try {
+              protection.remove();
+              removed.push(group + "/" + sheetName);
+            } catch (error) {
+              errors.push(group + "/" + sheetName + ": " + errorMessage_(error));
+            }
+          }
+        });
+      });
+    });
+    SpreadsheetApp.flush();
+    if (errors.length) throw new Error("Sebagian rollback gagal: " + errors.join(" | "));
+    return {
+      success: true,
+      changesApplied: removed.length > 0,
+      environment: APP_ENV,
+      requesterEmail: ownerEmail,
+      protectionsRemoved: removed.length,
+      removedSheets: removed,
+      message: "Hanya proteksi dengan marker Super Admin yang dihapus."
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+function rollbackSuperAdminSheetProtections() {
+  superAdminProtectionAssertOwnerInvocation_();
+  return rollbackSuperAdminSheetProtections_();
+}
+
+function previewSuperAdminDirectEditAccessJson() {
+  const result = previewSuperAdminDirectEditAccess();
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 /* =========================================================
    OPTIONAL TEST FUNCTIONS
    Jalankan manual satu kali untuk meminta izin Spreadsheet/Drive.
@@ -5821,7 +7554,10 @@ function exportXlsxAsPdf_(payload) {
   if (!payload || !payload.fileData) {
     throw new Error("Isi file (fileData) kosong, tidak ada yang bisa dikonversi ke PDF.");
   }
-  if (payload.noPR) assertProcurementContextAccess_(payload, "write");
+  if (!String(payload.noPR || "").trim()) {
+    throw new Error("No PR wajib diisi untuk export PDF Procurement.");
+  }
+  assertProcurementContextAccess_(payload, "write");
 
   const fileName = cleanFileName_(payload.fileName || "Document") + ".xlsx";
   const pdfName = cleanFileName_(payload.fileName || "Document") + ".pdf";
@@ -5903,10 +7639,10 @@ function exportXlsxAsPdf_(payload) {
 
 function createOutlookDraftEml_(payload) {
   payload = payload || {};
-
-  if (Array.isArray(payload.attachmentFileIds) && payload.attachmentFileIds.length) {
-    assertProcurementContextAccess_(payload, "read");
+  if (!String(payload.noPR || "").trim()) {
+    throw new Error("No PR wajib diisi untuk membuat Outlook Draft Procurement.");
   }
+  assertProcurementContextAccess_(payload, "read");
 
   const to = normalizeEmlRecipients_(payload.to);
   if (!to) throw new Error("Alamat penerima (To) belum tersedia.");
@@ -6044,8 +7780,8 @@ function collectEmlAttachments_(payload) {
 
 function assertAllowedEmlAttachmentFile_(file, payload) {
   const allowedRootIds = [
-    scriptProperty_("MULTIPLE_EMAIL_TC_FOLDER_ID", ""),
-    scriptProperty_("MASTER_TEMPLATE_FOLDER_ID", "")
+    MULTIPLE_EMAIL_TC_FOLDER_ID,
+    MASTER_TEMPLATE_FOLDER_ID
   ].filter(Boolean);
 
   const noPR = cleanFolderName_(payload && payload.noPR);

@@ -1,0 +1,98 @@
+name: Phase 1 Security Regression
+
+on:
+  push:
+    branches: [feature/phase-1-security]
+    paths:
+      - 'backend/Code.gs'
+      - 'tools/*.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/phase-1-security-audit.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/Code.gs'
+      - 'tools/*.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/phase-1-security-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  security-regression:
+    name: Backend authorization and Buyer isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check Apps Script syntax
+        run: |
+          cp backend/Code.gs /tmp/backend-check.js
+          node --check /tmp/backend-check.js
+      - name: Run project, security, hardening, and session audits
+        run: npm run audit
+      - name: Run mobile and role audit
+        run: npm run mobile-role-audit
+
+  staging-cross-buyer:
+    name: Live staging cross-Buyer isolation (optional)
+    needs: security-regression
+    if: needs.security-regression.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    env:
+      STAGING_WEB_APP_URL: ${{ secrets.STAGING_WEB_APP_URL }}
+      STAGING_BUYER_A_EMAIL: ${{ secrets.STAGING_BUYER_A_EMAIL }}
+      STAGING_BUYER_A_PASSWORD: ${{ secrets.STAGING_BUYER_A_PASSWORD }}
+      STAGING_BUYER_B_EMAIL: ${{ secrets.STAGING_BUYER_B_EMAIL }}
+      STAGING_BUYER_B_PASSWORD: ${{ secrets.STAGING_BUYER_B_PASSWORD }}
+      STAGING_BUYER_A_NO_PR: ${{ secrets.STAGING_BUYER_A_NO_PR }}
+      STAGING_BUYER_B_NO_PR: ${{ secrets.STAGING_BUYER_B_NO_PR }}
+      STAGING_BUYER_B_OVERDUE_NO_PR: ${{ secrets.STAGING_BUYER_B_OVERDUE_NO_PR }}
+      STAGING_BUYER_B_DELETE_SENTINEL_NO_PR: ${{ secrets.STAGING_BUYER_B_DELETE_SENTINEL_NO_PR }}
+      STAGING_DELETE_SENTINEL_CONFIRMED: ${{ secrets.STAGING_DELETE_SENTINEL_CONFIRMED }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check staging configuration
+        id: staging-config
+        shell: bash
+        run: |
+          required=(STAGING_WEB_APP_URL STAGING_BUYER_A_EMAIL STAGING_BUYER_A_PASSWORD STAGING_BUYER_B_EMAIL STAGING_BUYER_B_PASSWORD STAGING_BUYER_A_NO_PR STAGING_BUYER_B_NO_PR)
+          present=0
+          for name in "${required[@]}"; do
+            value="${!name}"
+            if [[ -n "$value" ]]; then
+              present=$((present + 1))
+            fi
+          done
+          if [[ "$present" -eq 0 ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Live staging E2E skipped. Configure the staging Environment secrets described in docs/STAGING_SECURITY_TEST.md."
+          elif [[ "$present" -ne "${#required[@]}" ]]; then
+            echo "::error::Staging Environment is only partially configured. Configure all required secrets."
+            exit 1
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run live cross-Buyer isolation tests
+        if: steps.staging-config.outputs.configured == 'true'
+        run: npm run audit:staging

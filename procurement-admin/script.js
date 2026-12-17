@@ -2371,6 +2371,7 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
         originalPR: noPR,
         procurementId: procurementId,
         assignPRDate: row?.assignprdate || "",
+        expectedVersion: Number(row?.__version ?? row?.version ?? 0),
         // Snapshot membedakan baris legacy tanpa ID dengan No PR yang sama.
         recordSnapshot: {
           "Description": row?.Description || "",
