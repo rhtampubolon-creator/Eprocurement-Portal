@@ -1011,6 +1011,7 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
 
         let savedRowIndex = -1;
         let previousNote = "";
+        let procurementCloudSaveSucceeded = false;
 
         if (mode === "ADD") {
 
@@ -1059,13 +1060,15 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
             console.error("updatePRSummary error (diabaikan):", err);
         }
 
-        if (!keepWorkspaceOpen) closeModal();
-        else showToast("Data Procurement tersimpan. Anda dapat melanjutkan BidderList, RFQ, atau CQS.", "success");
-
         // Multi-user: simpan hanya record yang sedang diedit, bukan menulis ulang seluruh sheet.
+        // Folder tidak boleh dibuat sebelum backend mengonfirmasi penyimpanan record.
         try {
             const savedRow = savedRowIndex >= 0 ? procurementAdmin[savedRowIndex] : data;
             const saveResult = await saveSingleProcurementToGoogleSheet(mode, savedRow, originalPR);
+            if (!saveResult || saveResult.success !== true) {
+                throw new Error(saveResult?.message || "Backend belum mengonfirmasi penyimpanan Procurement.");
+            }
+            procurementCloudSaveSucceeded = true;
             if (savedRowIndex >= 0 && saveResult) {
                 procurementAdmin[savedRowIndex].procurementId =
                     saveResult.procurementId || procurementAdmin[savedRowIndex].procurementId || "";
@@ -1094,7 +1097,12 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
             showToast("Data lokal tersimpan, tetapi Google Sheet gagal diperbarui: " + (err?.message || err), "error");
         }
 
-        if (createFolderAfterSave && savedRowIndex >= 0) {
+        if (procurementCloudSaveSucceeded) {
+            if (!keepWorkspaceOpen) closeModal();
+            else showToast("Data Procurement tersimpan. Anda dapat melanjutkan BidderList, RFQ, atau CQS.", "success");
+        }
+
+        if (createFolderAfterSave && savedRowIndex >= 0 && procurementCloudSaveSucceeded) {
             try {
                 await createFolder(savedRowIndex, {
                     ensureStructure: true,
@@ -2371,6 +2379,7 @@ if (!MSW_PROCUREMENT_MODULE_ALLOWED) {
         originalPR: noPR,
         procurementId: procurementId,
         assignPRDate: row?.assignprdate || "",
+        expectedVersion: Number(row?.__version ?? row?.version ?? 0),
         // Snapshot membedakan baris legacy tanpa ID dengan No PR yang sama.
         recordSnapshot: {
           "Description": row?.Description || "",
