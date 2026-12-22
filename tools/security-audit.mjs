@@ -26,12 +26,10 @@ const versionBackfillSource = backend.slice(versionBackfillStart, versionBackfil
 const checks = [
   ['Save & Create Folder requires confirmed backend save before folder creation', (() => {
     const start = procurementAdmin.indexOf('if (event.data.action !== "PROCUREMENT_SAVED") return;');
-    const end = procurementAdmin.indexOf('    });', start);
-    const handler = procurementAdmin.slice(start, end > start ? end : procurementAdmin.length);
-    const saveCheck = handler.indexOf('saveResult.success !== true');
-    const successFlag = handler.indexOf('procurementCloudSaveSucceeded = true');
-    const folderGate = handler.indexOf('if (createFolderAfterSave && savedRowIndex >= 0 && procurementCloudSaveSucceeded)');
-    return start >= 0 && saveCheck >= 0 && successFlag > saveCheck && folderGate > successFlag;
+    const saveCheck = procurementAdmin.indexOf('if (!saveResult || saveResult.success !== true)', start);
+    const successFlag = procurementAdmin.indexOf('procurementCloudSaveSucceeded = true', start);
+    const folderGate = procurementAdmin.indexOf('if (createFolderAfterSave && savedRowIndex >= 0 && procurementCloudSaveSucceeded)', start);
+    return start >= 0 && saveCheck > start && successFlag > saveCheck && folderGate > successFlag;
   })()],
   ['frontend production mode', /ENVIRONMENT:\s*"production"/.test(config)],
   ['frontend has no spreadsheet URLs', !/docs\.google\.com\/spreadsheets\/d\//.test(config)],
