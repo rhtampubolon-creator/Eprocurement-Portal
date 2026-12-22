@@ -8,6 +8,13 @@ const backend = read('backend/Code.gs');
 const index = read('index.html');
 const packageJson = JSON.parse(read('package.json'));
 const procurementAdmin = read('procurement-admin/script.js');
+const formSource = read('procurement-admin/Form/script.js');
+const backendSource = read('backend/Code.gs');
+const addProcurementSource = backendSource.slice(backendSource.indexOf('function addProcurement_(sheet, formData)'), backendSource.indexOf('function editProcurement_(sheet, formData, originalPR)'));
+const editProcurementSource = backendSource.slice(backendSource.indexOf('function editProcurement_(sheet, formData, originalPR)'), backendSource.indexOf('function updateProcurementNote_(sheet, procurementId, note, expectedVersion)'));
+const deleteProcurementSource = backendSource.slice(backendSource.indexOf('function deleteProcurement_(sheet, noPR, procurementId, assignDate, expectedVersion)'), backendSource.indexOf('function clearOwnProcurement_(sheet, profile, expectedRevision)'));
+const handleDeleteSource = procurementAdmin.slice(procurementAdmin.indexOf('async function handleDelete(i)'), procurementAdmin.indexOf('let contextMenuRowIndex', procurementAdmin.indexOf('async function handleDelete(i)')));
+const saveProcurementSource = formSource.slice(formSource.indexOf('async function saveProcurement(options = {})'), formSource.indexOf('function cancelForm()', formSource.indexOf('async function saveProcurement(options = {})')));
 const buyerRoleStart = backend.indexOf('  BUYER: [');
 const buyerRole = backend.slice(buyerRoleStart, backend.indexOf('  CONTRACT:', buyerRoleStart));
 const adminRoleStart = backend.indexOf('  PROCUREMENT_ADMIN: [');
@@ -31,7 +38,39 @@ const checks = [
     const folderGate = procurementAdmin.indexOf('if (createFolderAfterSave && savedRowIndex >= 0 && procurementCloudSaveSucceeded)', start);
     return start >= 0 && saveCheck > start && successFlag > saveCheck && folderGate > successFlag;
   })()],
-  ['frontend production mode', /ENVIRONMENT:\s*"production"/.test(config)],
+  ['Procurement ADD requires No PR, uniqueness, server-generated ID, owner metadata, Version 1, and revision bump', (() => {
+    return addProcurementSource.includes('if (!noPR) throw new Error("No PR wajib diisi.")') &&
+      addProcurementSource.includes('ensureUniqueProcurementPR_(sheet, noPR, assignDate, 0, statusPR)') &&
+      addProcurementSource.includes('"Procurement ID": procurementId') &&
+      addProcurementSource.includes('"Owner Email": activeProfile.email') &&
+      addProcurementSource.includes('"Version": 1') &&
+      addProcurementSource.includes('bumpSheetRevision_(sheet.getName())');
+  })()],
+  ['Procurement EDIT enforces row ownership and expected Version while preserving owner/creator metadata', (() => {
+    return editProcurementSource.includes('assertCanEditProcurementRow_(headers, displayValues[index])') &&
+      editProcurementSource.includes('expectedVersionConflict_(') &&
+      editProcurementSource.includes('const nextVersion = currentVersion + 1') &&
+      editProcurementSource.includes('"Owner Name", "Owner NIP", "Owner Email", "Created At", "Created By"') &&
+      editProcurementSource.includes('bumpSheetRevision_(sheet.getName())');
+  })()],
+  ['Procurement DELETE uses exact Procurement ID, checks ownership and expected Version before deletion', (() => {
+    return deleteProcurementSource.includes('if (targetId)') &&
+      deleteProcurementSource.includes('assertCanDeleteProcurementRow_(headers, targetRow)') &&
+      deleteProcurementSource.includes('expectedVersionConflict_(') &&
+      deleteProcurementSource.indexOf('if (versionConflict) return versionConflict;') < deleteProcurementSource.indexOf('sheet.deleteRow(matches[0])') &&
+      deleteProcurementSource.includes('bumpSheetRevision_(sheet.getName())');
+  })()],
+  ['Procurement UI removes deleted row from cache only after backend confirms success', (() => {
+    const confirmed = handleDeleteSource.indexOf('if (!result?.success) throw new Error');
+    const remove = handleDeleteSource.indexOf('procurementAdmin.splice(i, 1)');
+    const errorHandler = handleDeleteSource.indexOf('} catch (error)');
+    return confirmed >= 0 && remove > confirmed && errorHandler > remove;
+  })()],
+  ['Procurement form sends ADD/EDIT request to parent and keeps Save & Create Folder intent explicit', (() => {
+    return saveProcurementSource.includes('const createFolderAfterSave = Boolean(options.createFolderAfterSave)') &&
+      saveProcurementSource.includes('notifyParentAndClose(data, { createFolderAfterSave })') &&
+      formSource.includes('saveProcurement({ createFolderAfterSave: true })');
+  })()],  ['frontend production mode', /ENVIRONMENT:\s*"production"/.test(config)],
   ['frontend has no spreadsheet URLs', !/docs\.google\.com\/spreadsheets\/d\//.test(config)],
   ['frontend has no Apps Script project URL', !/script\.google\.com\/u\/0\/home\/projects\//.test(config)],
   ['backend defaults production', /APP_ENV\s*=\s*scriptProperty_\("APP_ENV",\s*"PRODUCTION"\)/.test(backend)],
